@@ -1,0 +1,1915 @@
+//
+// zesdr.proto: the radio server's protocol, zesdr.v1
+//
+// Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+//    developed at Bitqan Systems Design (bitqan.ae)
+//         From Idea to Manufacturable Product
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+// The one description of the protocol between zesdr-server and its clients
+// (ARCH-102): the envelope, the login, the control lease, one request and
+// its reply per command, the events, and the token. Go and Python are
+// generated from it; nothing restates it.
+//
+// The compatibility rules (ARCH-102, REQ-RAD-012): fields are only added;
+// a number is never reused, a removed one is `reserved`; a breaking change
+// is a new package and subprotocol, zesdr.v2, served beside this one. A
+// test compares the descriptors with the last released set.
+//
+// Names: a reply's fields keep the names of the replies' JSON lines
+// (ARCH-102), which the board's tests and the Python library read. The
+// spectrum engine's steps are bands (ARCH-027). Units are in the names:
+// _hz, _mdb (thousandths of a dB), _ms, _us, _fs, _kb; a time of day is in
+// seconds of UTC since 1970.
+//
+// There is one access level (ARCH-103): nothing in this file names a level.
+
+syntax = "proto3";
+
+package zesdr.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// ---------------------------------------------------------------------------
+// The options. Each request's kind, command and length are written once, as
+// options of its field in ClientMessage.request; the dispatcher, the command
+// line and the command table read them from the descriptor.
+// ---------------------------------------------------------------------------
+
+// Who may make a request, which the dispatcher checks before any handler
+// runs (ARCH-102, ARCH-103, ARCH-107).
+enum Kind {
+  // Never set: a request without its kind is refused by a test.
+  KIND_UNSPECIFIED = 0;
+  // The protocol's own (hello, login, control, cancel, subscribe), served
+  // by the transport and the lease, not by a radio package.
+  KIND_SESSION = 1;
+  // Changes nothing: any client that has logged in, holder or watcher,
+  // the reads of the chip's and the gateware's state among them
+  // (REQ-RAD-006: anyone allowed may watch; ARCH-102).
+  KIND_WATCHER = 2;
+  // Changes something: the lease's holder alone, and only with the lease's
+  // epoch in the envelope (ARCH-107); also info, which changes nothing but
+  // reads the chip, powered only while a lease is held (ARCH-102).
+  KIND_HOLDER = 3;
+  // Makes a credential: served on the board's Unix socket alone; from
+  // anywhere else answered LOCAL_ONLY (ARCH-103).
+  KIND_LOCAL = 4;
+}
+
+extend google.protobuf.FieldOptions {
+  // On each field of ClientMessage.request: who may make it.
+  Kind kind = 50001;
+  // On each field of ClientMessage.request: the command line's word that
+  // makes it (`rx`, `net`), which names its help page and is the `cmd` of
+  // the command line's JSON line. Empty for a request no command makes.
+  string command = 50002;
+  // On each field of ClientMessage.request: the request may run for longer
+  // than a second, sends Progress events and can be cancelled (Cancel).
+  bool long = 50003;
+  // On a reply's integer field: the command line writes it as a hex string
+  // of this many digits ("0x037").
+  uint32 hex_digits = 50004;
+  // On each field of ClientMessage.request of a feature a build may leave
+  // out: the feature's name, as the gateware's feature_present names its
+  // field (iq_stream). On a build without it the request is answered
+  // UNIMPLEMENTED, naming it, and the capabilities leave it out
+  // (ARCH-131). Empty for a request every build serves.
+  string feature = 50005;
+  // On a field of ClientMessage.request of KIND_HOLDER that changes
+  // nothing (info, which reads the chip): no Changed follows its reply.
+  bool reads = 50006;
+}
+
+// ---------------------------------------------------------------------------
+// The envelope.
+// ---------------------------------------------------------------------------
+
+// What a client sends: one request. A message without a request the server
+// knows (an empty oneof, or a field this server does not have) is answered
+// with the error UNIMPLEMENTED and the server's capabilities; before the
+// connection has logged in, every request but hello and login is answered
+// UNAUTHENTICATED.
+message ClientMessage {
+  // The client's number for this request, echoed in its reply and in every
+  // event that belongs to it (Progress, the queue's place). Unique among the
+  // client's requests under way and never 0: a request with 0, or with the
+  // id of one of its own still under way, is answered INVALID_ARGUMENT.
+  uint64 id = 1;
+  // The lease's epoch, from AcquireControlReply. Required with every
+  // request of kind KIND_HOLDER and with release_control, and checked
+  // against the lease as it stands: the lease belongs to one connection,
+  // and a request of another, an earlier holder's among them, never
+  // changes the radio (ARCH-107). Ignored with every other request.
+  uint64 epoch = 2;
+
+  // The request. Its field's name is its name everywhere: in Response, in
+  // the capabilities, in Subscribe and in Changed.
+  oneof request {
+    // The session: transport and lease.
+    HelloRequest hello = 10 [(kind) = KIND_SESSION];
+    LoginRequest login = 11 [(kind) = KIND_SESSION];
+    AcquireControlRequest acquire_control = 12
+        [(kind) = KIND_SESSION, (long) = true];
+    ReleaseControlRequest release_control = 13 [(kind) = KIND_SESSION];
+    CancelRequest cancel = 14 [(kind) = KIND_SESSION];
+    SubscribeRequest subscribe = 15 [(kind) = KIND_SESSION];
+
+    // The data port and the chip's life: internal/radio/port.
+    ResetRequest reset = 30 [(kind) = KIND_HOLDER, (command) = "reset"];
+    InitRequest init = 31
+        [(kind) = KIND_HOLDER, (command) = "init", (long) = true];
+    TuneRequest tune = 32
+        [(kind) = KIND_HOLDER, (command) = "tune", (long) = true];
+    EyeRequest eye = 33
+        [(kind) = KIND_HOLDER, (command) = "eye", (long) = true];
+    PortRequest port = 34 [(kind) = KIND_HOLDER, (command) = "port"];
+    PrbsStartRequest prbs_start = 35
+        [(kind) = KIND_HOLDER, (command) = "prbs", (long) = true];
+    PrbsTxRequest prbs_tx = 36 [(kind) = KIND_HOLDER, (command) = "prbs"];
+    PrbsStatusRequest prbs_status = 37
+        [(kind) = KIND_WATCHER, (command) = "prbs"];
+    PrbsStopRequest prbs_stop = 38
+        [(kind) = KIND_HOLDER, (command) = "prbs"];
+
+    // Receive and transmit: internal/radio/rxtx.
+    InfoRequest info = 50
+        [(kind) = KIND_HOLDER, (command) = "info", (reads) = true];
+    StatusRequest status = 51 [(kind) = KIND_WATCHER, (command) = "status"];
+    EnsmRequest ensm = 52 [(kind) = KIND_HOLDER, (command) = "ensm"];
+    RegReadRequest reg_read = 53 [(kind) = KIND_WATCHER, (command) = "reg"];
+    RegWriteRequest reg_write = 54 [(kind) = KIND_HOLDER, (command) = "reg"];
+    RadioGetRequest rx_get = 55 [(kind) = KIND_WATCHER, (command) = "rx"];
+    RadioSetRequest rx_set = 56 [(kind) = KIND_HOLDER, (command) = "rx"];
+    RadioGetRequest tx_get = 57 [(kind) = KIND_WATCHER, (command) = "tx"];
+    RadioSetRequest tx_set = 58 [(kind) = KIND_HOLDER, (command) = "tx"];
+    EnableGetRequest enable_get = 59
+        [(kind) = KIND_WATCHER, (command) = "enable"];
+    EnableSetRequest enable_set = 60
+        [(kind) = KIND_HOLDER, (command) = "enable"];
+
+    // The network path: internal/radio/net.
+    SlotGetRequest slot_get = 70 [(kind) = KIND_WATCHER, (command) = "slot"];
+    SlotLinuxRequest slot_linux = 71
+        [(kind) = KIND_HOLDER, (command) = "slot"];
+    SlotEthernetRequest slot_ethernet = 72
+        [(kind) = KIND_HOLDER, (command) = "slot"];
+    SlotOffRequest slot_off = 73 [(kind) = KIND_HOLDER, (command) = "slot"];
+    NetGetRequest net_get = 74 [(kind) = KIND_WATCHER, (command) = "net"];
+    NetMtuRequest net_mtu = 75 [(kind) = KIND_HOLDER, (command) = "net"];
+    NetBurstRequest net_burst = 76 [(kind) = KIND_HOLDER, (command) = "net"];
+
+    // The IQ stream and WAV files: internal/radio/iq.
+    StreamGetRequest stream_get = 90
+        [(kind) = KIND_WATCHER, (command) = "stream",
+        (feature) = "iq_stream"];
+    StreamRxRequest stream_rx = 91
+        [(kind) = KIND_HOLDER, (command) = "stream",
+        (feature) = "iq_stream"];
+    StreamTxRequest stream_tx = 92
+        [(kind) = KIND_HOLDER, (command) = "stream",
+        (feature) = "iq_stream"];
+    StreamIdleRequest stream_idle = 93
+        [(kind) = KIND_HOLDER, (command) = "stream",
+        (feature) = "iq_stream"];
+    StreamDuplexRequest stream_duplex = 94
+        [(kind) = KIND_HOLDER, (command) = "stream",
+        (feature) = "iq_stream"];
+    WavTxRequest wav_tx = 95
+        [(kind) = KIND_HOLDER, (command) = "wav", (long) = true,
+        (feature) = "iq_stream"];
+    WavRxRequest wav_rx = 96
+        [(kind) = KIND_HOLDER, (command) = "wav", (long) = true,
+        (feature) = "iq_stream"];
+    WavDuplexRequest wav_duplex = 97
+        [(kind) = KIND_HOLDER, (command) = "wav", (long) = true,
+        (feature) = "iq_stream"];
+
+    // The downmixers: internal/radio/downmix.
+    DownmixGetRequest downmix_get = 110
+        [(kind) = KIND_WATCHER, (command) = "downmix",
+        (feature) = "downmixers"];
+    DownmixSetRequest downmix_set = 111
+        [(kind) = KIND_HOLDER, (command) = "downmix",
+        (feature) = "downmixers"];
+    DownmixOffRequest downmix_off = 112
+        [(kind) = KIND_HOLDER, (command) = "downmix",
+        (feature) = "downmixers"];
+
+    // The spectrum engine and the fast-lock profiles:
+    // internal/radio/spectrum.
+    FastlockRequest fastlock = 120
+        [(kind) = KIND_HOLDER, (command) = "fastlock"];
+    SpectrumGetRequest spectrum_get = 121
+        [(kind) = KIND_WATCHER, (command) = "spectrum",
+        (feature) = "spectrum_engine"];
+    SpectrumStartRequest spectrum_start = 122
+        [(kind) = KIND_HOLDER, (command) = "spectrum",
+        (feature) = "spectrum_engine"];
+    SpectrumStopRequest spectrum_stop = 123
+        [(kind) = KIND_HOLDER, (command) = "spectrum",
+        (feature) = "spectrum_engine"];
+
+    // The self-tests: internal/radio/selftest.
+    LoopbackRequest loopback = 130
+        [(kind) = KIND_HOLDER, (command) = "loopback"];
+    ToneRequest tone = 131 [(kind) = KIND_HOLDER, (command) = "tone"];
+    ToneOffRequest tone_off = 132 [(kind) = KIND_HOLDER, (command) = "tone"];
+    LoopdelayRequest loopdelay = 133
+        [(kind) = KIND_HOLDER, (command) = "loopdelay", (long) = true,
+        (feature) = "iq_stream"];
+
+    // The clock: internal/clock.
+    TimeGetRequest time_get = 140 [(kind) = KIND_WATCHER, (command) = "time"];
+    // Clears the clock's floor: on the board alone, as a credential is made.
+    ClockResetRequest clock_reset = 142
+        [(kind) = KIND_LOCAL, (command) = "clock", (long) = true];
+
+    // The credentials, made on the board alone: internal/auth.
+    TokenMintRequest token_mint = 150
+        [(kind) = KIND_LOCAL, (command) = "token"];
+    KeyAddRequest key_add = 151 [(kind) = KIND_LOCAL, (command) = "key"];
+    PasswordSetRequest password_set = 152
+        [(kind) = KIND_LOCAL, (command) = "password"];
+  }
+
+  // time_sync, a round of the clock forced by any client, is gone: the
+  // server asks its time servers on its own schedule alone (ARCH-112).
+  reserved 141;
+  reserved "time_sync";
+}
+
+// What the server sends: the reply to a request, or an event.
+message ServerMessage {
+  // The id of the request the message belongs to: its reply, or an event
+  // of it (Progress, the queue's place). 0 for an event of no request.
+  uint64 id = 1;
+
+  oneof message {
+    Response response = 2;
+    Event event = 3;
+  }
+}
+
+// The one reply to a request: an error, or the reply in the field of the
+// request's name. Every request is answered once, also one that was
+// cancelled or whose connection's lease ended under it.
+message Response {
+  oneof reply {
+    Error error = 1;
+
+    HelloReply hello = 10;
+    LoginReply login = 11;
+    AcquireControlReply acquire_control = 12;
+    ReleaseControlReply release_control = 13;
+    CancelReply cancel = 14;
+    SubscribeReply subscribe = 15;
+
+    ResetReply reset = 30;
+    // `init` answers as `status` does, its `mode` the one set.
+    StatusReply init = 31;
+    TuneReply tune = 32;
+    EyeReply eye = 33;
+    PortReply port = 34;
+    PrbsReply prbs_start = 35;
+    PrbsReply prbs_tx = 36;
+    PrbsReply prbs_status = 37;
+    PrbsReply prbs_stop = 38;
+
+    InfoReply info = 50;
+    StatusReply status = 51;
+    // `ensm` answers as `status` does.
+    StatusReply ensm = 52;
+    RegReply reg_read = 53;
+    RegReply reg_write = 54;
+    RadioReply rx_get = 55;
+    RadioReply rx_set = 56;
+    RadioReply tx_get = 57;
+    RadioReply tx_set = 58;
+    EnableReply enable_get = 59;
+    EnableReply enable_set = 60;
+
+    SlotsReply slot_get = 70;
+    Slot slot_linux = 71;
+    Slot slot_ethernet = 72;
+    Slot slot_off = 73;
+    NetReply net_get = 74;
+    NetReply net_mtu = 75;
+    NetReply net_burst = 76;
+
+    StreamReply stream_get = 90;
+    StreamReply stream_rx = 91;
+    StreamReply stream_tx = 92;
+    StreamReply stream_idle = 93;
+    StreamReply stream_duplex = 94;
+    WavReply wav_tx = 95;
+    WavReply wav_rx = 96;
+    WavReply wav_duplex = 97;
+
+    DownmixReply downmix_get = 110;
+    DownmixReply downmix_set = 111;
+    DownmixReply downmix_off = 112;
+
+    FastlockReply fastlock = 120;
+    SpectrumReply spectrum_get = 121;
+    SpectrumReply spectrum_start = 122;
+    SpectrumReply spectrum_stop = 123;
+
+    LoopbackReply loopback = 130;
+    ToneReply tone = 131;
+    ToneReply tone_off = 132;
+    LoopdelayReply loopdelay = 133;
+
+    TimeReply time_get = 140;
+    TimeReply clock_reset = 142;
+
+    TokenMintReply token_mint = 150;
+    KeyAddReply key_add = 151;
+    PasswordSetReply password_set = 152;
+  }
+
+  // time_sync's reply, gone with its request.
+  reserved 141;
+  reserved "time_sync";
+}
+
+// A request that failed. It changed nothing, unless its reason says what
+// was left (a long request cancelled half-way).
+message Error {
+  enum Code {
+    // Never sent.
+    CODE_UNSPECIFIED = 0;
+    // The server does not have the request (REQ-RAD-012); `capabilities`
+    // lists what it has.
+    UNIMPLEMENTED = 1;
+    // An argument is out of its range, of the wrong form, or missing.
+    INVALID_ARGUMENT = 2;
+    // The radio is running a long request, or the lease is held and
+    // AcquireControl asked not to wait. Nothing was done; try again.
+    BUSY = 3;
+    // A request of kind KIND_HOLDER from a client that does not hold the
+    // lease, or with an epoch that is not the lease's.
+    NOT_CONTROLLER = 4;
+    // No login yet, or a login refused: a key not granted, a signature that
+    // does not hold, a token expired, revoked or taken while the clock is
+    // not synchronised.
+    UNAUTHENTICATED = 5;
+    // The radio is not in the state the request needs: no driver (`init`
+    // first), the wrong mode, a slot not bound, the clock not synchronised.
+    FAILED_PRECONDITION = 6;
+    // A request of kind KIND_LOCAL that did not come over the board's Unix
+    // socket (ARCH-103).
+    LOCAL_ONLY = 7;
+    // The chip or the gateware did not do what was asked: an access that
+    // failed, a test that did not finish, a tuning without a passing delay,
+    // a synthesizer without its lock.
+    DEVICE_ERROR = 8;
+    // The request was cancelled: by Cancel, by its lease's end, or by the
+    // server's stop.
+    CANCELLED = 9;
+    // A fault of the server itself; logged on the board.
+    INTERNAL = 10;
+  }
+  // Why it failed, one of the codes above.
+  Code code = 1;
+  // What went wrong, for a person: the JSON line's `error`.
+  string reason = 2;
+  // The negative errno of the JSON line's `res`; never 0. Each
+  // code's own, unless the cause names a closer one: UNIMPLEMENTED -38
+  // (ENOSYS), INVALID_ARGUMENT -22 (EINVAL), BUSY -16 (EBUSY),
+  // NOT_CONTROLLER and LOCAL_ONLY -1 (EPERM), UNAUTHENTICATED -13 (EACCES),
+  // FAILED_PRECONDITION -107 (ENOTCONN), DEVICE_ERROR -5 (EIO; -110 a test
+  // that did not finish, -37 a synthesizer without its lock, -19 no chip,
+  // -61 loopdelay without a reply measured),
+  // CANCELLED -125 (ECANCELED), INTERNAL -5 (EIO).
+  sint32 res = 3;
+  // With UNIMPLEMENTED to a client that has logged in: the names of the
+  // requests this server serves on this connection, as
+  // HelloReply.capabilities.
+  repeated string capabilities = 4;
+}
+
+// ---------------------------------------------------------------------------
+// The session: hello and login.
+// ---------------------------------------------------------------------------
+
+// The client's first message on every connection, and again once it has
+// logged in, to learn what the server offers (ARCH-100, ARCH-102). A version
+// the server does not speak is answered UNIMPLEMENTED, its reason naming the
+// versions it does, and the connection is closed.
+message HelloRequest {
+  // The protocol's version the client speaks: 1 for zesdr.v1.
+  uint32 api_version = 1;
+  // The client's name and version, for the board's log ("zesdr 1.2").
+  string client = 2;
+  // Once logged in: send HelloReply.descriptors, so that the client builds
+  // requests it was not made with (REQ-RAD-012).
+  bool descriptors = 3;
+}
+
+// How a connection authenticated.
+enum Credential {
+  // Not yet: only hello and login are served.
+  CREDENTIAL_NONE = 0;
+  // The board's Unix socket: its file's group, zesdr (ARCH-111).
+  CREDENTIAL_UNIX_SOCKET = 1;
+  // An Ed25519 key's challenge (ARCH-104, ARCH-105).
+  CREDENTIAL_KEY = 2;
+  // A token minted on the board (ARCH-106).
+  CREDENTIAL_TOKEN = 3;
+  // The web password, by HTTP Basic auth on the handshake (ARCH-109).
+  CREDENTIAL_PASSWORD = 4;
+}
+
+// Before a login the reply holds the API's version, the credential NONE
+// and the nonce, and nothing else of the board (ARCH-100). Once the
+// connection has logged in (by a login, or by the Unix socket or the web
+// password from its start) it holds the rest and no nonce.
+message HelloReply {
+  // The protocol's version the server speaks: 1 for zesdr.v1.
+  uint32 api_version = 1;
+  // Once logged in: the server's version, as its binary reports it.
+  string server = 2;
+  // Once logged in: the board's host name, zesdr-XXXX.
+  string board = 3;
+  // Once logged in: the names of the requests (ClientMessage.request's
+  // fields) this server serves on this connection, KIND_LOCAL ones on the
+  // Unix socket alone.
+  repeated string capabilities = 4;
+  // How the connection is authenticated: UNIX_SOCKET on the Unix socket,
+  // PASSWORD for a handshake that carried the web password, KEY or TOKEN
+  // after a login, else NONE.
+  Credential credential = 5;
+  // Before a login: the challenge for a key, 32 random bytes, new for this
+  // connection, never reused (ARCH-105).
+  bytes nonce = 6;
+  // Once logged in and asked for: the serialised
+  // google.protobuf.FileDescriptorSet of this server's zesdr.proto, its
+  // dependencies included, from which a client encodes and decodes the
+  // requests and replies it does not know (REQ-RAD-012).
+  bytes descriptors = 7;
+}
+
+// A login, within 5 s of the connection's start (ARCH-114), once per
+// connection: a connection already authenticated (by a login, the Unix
+// socket or the web password) is answered FAILED_PRECONDITION. A refused
+// login is answered UNAUTHENTICATED and the connection closed.
+message LoginRequest {
+  oneof credential {
+    KeyLogin key = 1;
+    // A token as `zesdr token mint` printed it: the base64url text of a
+    // SignedToken, without padding (ARCH-106).
+    string token = 2;
+  }
+}
+
+// A key's answer to the challenge (ARCH-105).
+message KeyLogin {
+  // The raw 32-byte Ed25519 public key. Its file in the board's directory
+  // of keys is named by its fingerprint (ARCH-104).
+  bytes public_key = 1;
+  // The 64-byte Ed25519 signature over the bytes of the ASCII text
+  // "zesdr.v1 login", a zero byte, HelloReply.nonce (32 bytes), the SHA-256
+  // of the DER of the server certificate the client pinned (32 bytes), and
+  // the subprotocol's name as it was agreed ("zesdr.v1" or
+  // "zesdr.v1.json"). The text in front keeps the signature from being one
+  // that the same key, an SSH key, makes for anything else.
+  bytes signature = 2;
+}
+
+message LoginReply {
+  // CREDENTIAL_KEY or CREDENTIAL_TOKEN. A hello after it gives the rest.
+  Credential credential = 1;
+  // The key's fingerprint, or the token signer's: the SHA-256 of the raw
+  // public key in lower-case hex, its file's name on the board.
+  string fingerprint = 2;
+  // A token's id; empty for a key.
+  bytes token_id = 3;
+  // A token's expiry, in seconds of UTC; 0 for a key.
+  int64 expires = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Control: the lease (ARCH-107, ARCH-108).
+// ---------------------------------------------------------------------------
+
+// Asks for the lease. Answered when it is granted: at once when it is free,
+// else when the client's turn comes, the queue's place sent meanwhile as
+// ControlEvent.queued. A grant powers the radio up (reset, init in 2R2T,
+// tune) before the reply. Cancelled, it leaves the queue. The lease
+// belongs to the connection that asked; a connection that holds it already
+// is answered FAILED_PRECONDITION.
+message AcquireControlRequest {
+  // True: answer BUSY at once when another client holds the lease, waits
+  // for it, or is in its grace, rather than join the queue.
+  bool no_wait = 1;
+  // To resume a lease lost within its grace: the resume_id of the lease's
+  // grant, from a connection with the same credential (the same key, the
+  // same token, the same Unix user; with the web password the resume id
+  // alone). Empty for a new lease. A resume id that is not the grace's is
+  // answered INVALID_ARGUMENT.
+  bytes resume_id = 2;
+}
+
+message AcquireControlReply {
+  // The lease's epoch, for every request of kind KIND_HOLDER: counted up
+  // at every grant and every resume, so that no earlier connection's epoch
+  // is the lease's.
+  uint64 epoch = 1;
+  // 16 random bytes that resume this lease from a new connection within
+  // its grace; the same on a resume.
+  bytes resume_id = 2;
+  // True for a lease resumed: its receive and other settings are as they
+  // were, its transmit off until the client switches it on again.
+  bool resumed = 3;
+}
+
+// Ends the lease the client holds, with its epoch in the envelope, which is
+// checked (NOT_CONTROLLER when it is not the lease's): the
+// request under way is cancelled, the radio powered down, the chip held in
+// reset, and the lease passes to the next in line (ARCH-108).
+message ReleaseControlRequest {}
+
+message ReleaseControlReply {}
+
+// ---------------------------------------------------------------------------
+// Long requests: cancel and progress.
+// ---------------------------------------------------------------------------
+
+// Cancels one of the client's own long requests. The request then answers
+// itself, with CANCELLED and what it left; this reply only says whether it
+// was found.
+message CancelRequest {
+  // The id of the request to cancel.
+  uint64 request_id = 1;
+}
+
+message CancelReply {
+  // False when no request of that id was under way.
+  bool found = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions.
+// ---------------------------------------------------------------------------
+
+// Asks for the replies of reads at a rate, as Snapshot events, so that no
+// client polls (ARCH-102). It replaces the client's subscription before.
+// The server reads each subscribed request once per interval for all its
+// subscribers together, as its own read, between other requests
+// (ARCH-114).
+message SubscribeRequest {
+  // The names of the reads of the gateware's registers that take no
+  // argument: net_get, stream_get, slot_get, spectrum_get, downmix_get,
+  // enable_get, prbs_status, and time_get. Any other name is answered
+  // INVALID_ARGUMENT. Empty ends the subscription.
+  repeated string requests = 1;
+  // The interval between snapshots, 100 to 60000 ms; 0 for 1000.
+  uint32 interval_ms = 2;
+}
+
+message SubscribeReply {
+  // The interval as taken.
+  uint32 interval_ms = 1;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/port: the data port and the chip's life.
+// ---------------------------------------------------------------------------
+
+// `reset`: a pulse on RESETB, the chip back to its power-up state; receive
+// and transmit off first, a hold in reset released; the driver's state is
+// dropped until `init`.
+message ResetRequest {}
+
+message ResetReply {}
+
+// The data port's kind (ARCH-079).
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  // Two channels each way, up to 30.72 MSPS.
+  MODE_2R2T = 1;
+  // One channel each way, up to 61.44 MSPS.
+  MODE_1R1T = 2;
+}
+
+// `init` and `init 1r1t RX TX`: the chip set up in full with the board's
+// settings; receive and transmit stay off. Answered as `status`.
+message InitRequest {
+  // MODE_UNSPECIFIED is refused.
+  Mode mode = 1;
+  // In MODE_1R1T, the receive and the transmit channel, 1 or 2 each, in
+  // any pairing; 0 in MODE_2R2T.
+  uint32 rx_channel = 2;
+  uint32 tx_channel = 3;
+}
+
+// `tune [WORDS]`: the data port's delays in the chip, and the gateware's
+// receive tap, tuned to the centre of their eye, both directions, at three
+// clock rates (ARCH-086). Needs `init`.
+message TuneRequest {
+  // Words tested per point, 1 to 4294967295; 0 for 100000.
+  uint32 words = 1;
+}
+
+message TuneReply {
+  // The words tested per point.
+  uint64 words = 1;
+  // The receive direction: the chip's delays and the gateware's tap.
+  TuneDirection rx = 2;
+  // The transmit direction: the chip's delays.
+  TuneDirection tx = 3;
+}
+
+// One direction of `tune`.
+message TuneDirection {
+  // The chip's delays were swept.
+  bool tuned = 1;
+  // A passing delay was found and set, and for receive a passing tap.
+  bool ok = 2;
+  // The clock's delay chosen, 0 to 15, of the chip's register 0x006
+  // (receive) or 0x007 (transmit); 0 where the data's was moved.
+  uint32 clock_delay = 3;
+  // The data's delay chosen, 0 to 15, of the same register; 0 where the
+  // clock's was moved.
+  uint32 data_delay = 4;
+  // The two sweeps, 16 points each: `o` passing, `#` failing.
+  repeated string maps = 5;
+  // Receive alone: the gateware's receive tap chosen, 0 when the tuning
+  // failed.
+  uint32 tap = 6;
+  // Receive alone: the tap's two sweeps of 32 taps, before and after the
+  // chip's delays, as `maps` draws them.
+  repeated string tap_maps = 7;
+}
+
+// `eye [WORDS]`: the gateware's receive delay swept over its 32 taps with
+// the chip's test pattern; the tap put back.
+message EyeRequest {
+  // Words per tap, 1 to 4294967295; 0 for 1000000.
+  uint32 words = 1;
+}
+
+message EyeReply {
+  // The words tested per tap.
+  uint64 words = 1;
+  // One tap, in femtoseconds.
+  uint32 tap_fs = 2;
+  // The words that differed, per tap, 32 entries.
+  repeated uint64 errors = 3;
+}
+
+// `port`: the port's state and the next 16 received samples. A holder's:
+// the capture writes the port's capture registers.
+message PortRequest {}
+
+message PortReply {
+  // The port's clock, counted over the last whole second: a new rate
+  // within two seconds of its setting.
+  uint64 data_clk_hz = 1;
+  // The transmit port's source: 0 zeros, 1 the gateware's pattern, 2 the
+  // stream.
+  uint32 tx_source = 2;
+  // 1: the transmit amplifier is on while the chip transmits.
+  uint32 tx_amp = 3;
+  // As EnableReply.enable.
+  uint32 enable = 4;
+  // The gateware's receive delay tap.
+  uint32 rx_delay = 5;
+  // One tap in femtoseconds.
+  uint32 tap_fs = 6;
+  // The samples of the last test whose frame bits were wrong, extended
+  // past 2^32 across the server's reads.
+  uint64 frame_errors = 7;
+  // None without a clock.
+  repeated PortSample samples = 8;
+  // The times the port's turn was held to come into step with the chip's
+  // frame while a direction was on, after its first alignment in the run:
+  // a sample that is in no instant. Counted from the last power-up (a
+  // grant's, or the server's at its start), its tuning's slips left out,
+  // and extended past 2^32 across the server's reads; a test does not
+  // clear it. A power-up that fails grants no lease, so a reply counts from
+  // its own lease's power-up.
+  uint64 turn_slips = 9;
+}
+
+// One received sample of `port`, as the port delivered it.
+message PortSample {
+  // 0 channel 1 (RX1), 1 channel 2 (RX2).
+  uint32 channel = 1;
+  // I, 12-bit two's complement, as the chip sends it.
+  uint32 i = 2 [(hex_digits) = 3];
+  // Q, 12-bit two's complement, as the chip sends it.
+  uint32 q = 3 [(hex_digits) = 3];
+  // The frame bits disagree.
+  bool frame_error = 4;
+}
+
+// The pattern of a PRBS test.
+enum PrbsMode {
+  PRBS_MODE_UNSPECIFIED = 0;
+  // The chip sends its test pattern; the gateware checks it.
+  PRBS_MODE_RX = 1;
+  // The gateware sends its pattern; the chip returns it on the receive
+  // port.
+  PRBS_MODE_LOOPBACK = 2;
+}
+
+// `prbs rx|loopback [WORDS]`.
+message PrbsStartRequest {
+  PrbsMode mode = 1;
+  // Words to check, 1 to 4294967295, with receive and transmit on for the
+  // run; 0 starts the test open-ended, until `prbs stop`, with `enable` as
+  // it is.
+  uint32 words = 2;
+}
+
+// `prbs tx`: the chip's pattern into its transmit path, unchecked, until
+// `prbs stop`.
+message PrbsTxRequest {}
+
+// `prbs status`: the running test's counts.
+message PrbsStatusRequest {}
+
+// `prbs stop`: the test stopped, the chip's test modes off.
+message PrbsStopRequest {}
+
+// Every `prbs` form's reply; a field the form does not give is absent.
+message PrbsReply {
+  // `rx`, `loopback` or `tx`, as started.
+  optional string mode = 1;
+  // The words compared, from the test's start, extended past 2^32 across
+  // the server's reads.
+  optional uint64 words = 2;
+  // The words that differed, counted as the words are.
+  optional uint64 errors = 3;
+  // The test compared its WORDS words; false for an open-ended one.
+  optional bool done = 4;
+  // An open-ended test started.
+  optional bool running = 5;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/rxtx: receive and transmit.
+// ---------------------------------------------------------------------------
+
+// `info`: the chip's identity (register 0x037), read live, and what the
+// board's gateware has: its features, and its data port's limits
+// (ARCH-029, ARCH-131). The lease holder's, as the chip is
+// powered only while a lease is held (ARCH-102, ARCH-115).
+message InfoRequest {}
+
+message InfoReply {
+  // AD9361.
+  string device = 1;
+  // The chip's product, register 0x037 without its revision's bits: 0x08
+  // for an AD9361.
+  uint32 product_id = 2 [(hex_digits) = 2];
+  // The chip's revision, register 0x037's lowest three bits.
+  uint32 revision = 3;
+  // The features the board's gateware has, of those this server knows, in
+  // this order: iq_stream, spectrum_engine, downmixers, net_test.
+  repeated string features = 4;
+  // Reserved: the data port's front end (ARCH-132).
+  reserved 5;
+  reserved "front_end";
+  // The fastest DATA_CLK the build is timed for. A server older than
+  // this field and the two below leaves them out.
+  optional uint32 data_clk_max_hz = 6;
+  // The fastest sample rate the server takes in 1R1T: the AD9361's
+  // 61.44 MS/s, or less where DATA_CLK, twice the rate, would pass
+  // data_clk_max_hz.
+  optional uint32 rate_max_1r1t_hz = 7;
+  // The fastest sample rate the server takes in 2R2T, whose DATA_CLK is
+  // twice 1R1T's at one rate.
+  optional uint32 rate_max_2r2t_hz = 8;
+}
+
+// `status`: the chip's state, and the FPGA's readings (ARCH-133).
+message StatusRequest {}
+
+message StatusReply {
+  // The state machine's state: sleep_wait, alert, rx, tx, fdd, rx_flush,
+  // tx_flush, fdd_flush or other.
+  string ensm = 1;
+  // The same state as its number, register 0x017's bits 3 to 0.
+  uint32 ensm_state = 2;
+  // The baseband PLL, which clocks the converters, is locked.
+  bool bbpll_locked = 3;
+  // The receive LO's synthesizer is locked.
+  bool rx_lo_locked = 4;
+  // The transmit LO's synthesizer is locked. False while transmit is off:
+  // its synthesizer is powered down.
+  bool tx_lo_locked = 5;
+  // The transmit synthesizer is powered (register 0x051).
+  bool tx_synth_on = 6;
+  // The driver is set up (`init`) in this lease.
+  bool initialized = 7;
+  // Only once initialized: the synthesizer's last power-up to its lock.
+  optional uint32 tx_lock_us = 8;
+  // Only once initialized and once the chip has measured it after init,
+  // in thousandths of a degree Celsius: the chip measures it once a
+  // second, and until its first measurement the field is left out. So
+  // init's reply, which comes before it, never has it.
+  optional sint32 temperature_mc = 9;
+  // Only once initialized: 2r2t or 1r1t.
+  optional string mode = 10;
+  // Only in 1R1T: the receive channel, 1 or 2.
+  optional uint32 rx_channel = 11;
+  // Only in 1R1T: the transmit channel, 1 or 2.
+  optional uint32 tx_channel = 12;
+  // Only in status's reply, whether or not the chip is set up: the FPGA's
+  // die temperature and supplies, left out where the board's Linux has no
+  // XADC device or a reading fails.
+  FpgaReadings fpga = 13;
+}
+
+// The FPGA's readings, its XADC's through Linux's driver.
+message FpgaReadings {
+  // The die's temperature, in thousandths of a degree Celsius.
+  sint32 temperature_mc = 1;
+  // The PL's internal supply, VCCINT (1.0 V), in millivolts.
+  uint32 vccint_mv = 2;
+  // The auxiliary supply, VCCAUX (1.8 V), in millivolts.
+  uint32 vccaux_mv = 3;
+  // The block RAM's supply, VCCBRAM (1.0 V), in millivolts.
+  uint32 vccbram_mv = 4;
+  // The PS's internal supply, VCCPINT (1.0 V), in millivolts.
+  uint32 vccpint_mv = 5;
+  // The PS's auxiliary supply, VCCPAUX (1.8 V), in millivolts.
+  uint32 vccpaux_mv = 6;
+  // The DDR memory's I/O supply, VCCO_DDR, in millivolts.
+  uint32 vccoddr_mv = 7;
+}
+
+// The state `ensm` forces.
+enum EnsmTarget {
+  ENSM_TARGET_UNSPECIFIED = 0;
+  ENSM_TARGET_ALERT = 1;
+  ENSM_TARGET_FDD = 2;
+}
+
+// `ensm alert|fdd`: the state machine forced through the driver. Needs
+// `init`. Answered as `status`.
+message EnsmRequest {
+  // ENSM_TARGET_UNSPECIFIED is refused.
+  EnsmTarget state = 1;
+}
+
+// `reg read ADDRESS [COUNT]`.
+message RegReadRequest {
+  // 0 to 0x3FF.
+  uint32 address = 1;
+  // 1 to 256, not past 0x3FF; 0 for 1.
+  uint32 count = 2;
+}
+
+// `reg write ADDRESS VALUE`.
+message RegWriteRequest {
+  uint32 address = 1;
+  // 0 to 0xFF.
+  uint32 value = 2;
+}
+
+message RegReply {
+  // The register read or written, the first of a read.
+  uint32 address = 1 [(hex_digits) = 3];
+  // A read: the registers from `address` upwards.
+  repeated uint32 values = 2 [(hex_digits) = 2];
+  // A write: the value written.
+  optional uint32 value = 3 [(hex_digits) = 2];
+}
+
+// A setting of `rx` and `tx`.
+enum Setting {
+  SETTING_UNSPECIFIED = 0;
+  // The local oscillator's frequency.
+  SETTING_LO = 1;
+  // The sample rate.
+  SETTING_RATE = 2;
+  // The RF bandwidth.
+  SETTING_BANDWIDTH = 3;
+  // The gain of both channels, in manual gain control.
+  SETTING_GAIN = 4;
+}
+
+// `rx SETTING` and `tx SETTING`: a setting read. Needs `init`.
+message RadioGetRequest {
+  // SETTING_UNSPECIFIED is refused.
+  Setting setting = 1;
+}
+
+// `rx SETTING VALUE` and `tx SETTING VALUE`: a setting set; answered with
+// what the chip then reports. Needs `init`.
+message RadioSetRequest {
+  // SETTING_UNSPECIFIED is refused; the value must be the setting's kind.
+  Setting setting = 1;
+  oneof value {
+    // The LO: the configured part's range, 70 MHz to 6 GHz on the AD9361,
+    // 325 MHz to 3.8 GHz on the AD9363. The rate and the bandwidth: 1 to
+    // 4294967295 here, and what the chip's driver takes, which refuses the
+    // rest with INVALID_ARGUMENT.
+    uint64 hz = 2;
+    // The gain: receive in whole dB (a multiple of 1000), -100000 to
+    // 100000 here and the chip's range at the LO in the driver; transmit 0
+    // to -89750 in steps of 250.
+    sint32 gain_mdb = 3;
+  }
+  // The gain's channel alone: 1 or 2 in 2R2T, init's channel of the
+  // direction in 1R1T; absent, every channel of the mode. Refused with
+  // any other setting (REQ-RAD-002, REQ-DEV-009).
+  optional uint32 channel = 4;
+}
+
+message RadioReply {
+  // lo, rate, bandwidth or gain.
+  string setting = 1;
+  // The LO's frequency, when `setting` names it.
+  optional uint64 lo_hz = 2;
+  // The sample rate, when `setting` names it.
+  optional uint64 rate_hz = 3;
+  // The RF bandwidth, when `setting` names it.
+  optional uint64 bandwidth_hz = 4;
+  // The two channels' gains.
+  repeated sint32 gain_mdb = 5;
+}
+
+// `enable`: which directions are on.
+message EnableGetRequest {}
+
+// What `enable WORD` switches.
+enum EnableWord {
+  ENABLE_WORD_UNSPECIFIED = 0;
+  // Receive on, transmit off.
+  ENABLE_WORD_RX = 1;
+  // Transmit on, receive off.
+  ENABLE_WORD_TX = 2;
+  ENABLE_WORD_BOTH = 3;
+  ENABLE_WORD_OFF = 4;
+  // Both off and the chip held in reset: the driver's state is dropped.
+  ENABLE_WORD_RESET = 5;
+}
+
+// `enable rx|tx|both|off|reset`.
+message EnableSetRequest {
+  // ENABLE_WORD_UNSPECIFIED is refused.
+  EnableWord word = 1;
+}
+
+message EnableReply {
+  // Bit 0 receive, bit 1 transmit, bit 2 the chip held in reset.
+  uint32 enable = 1;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/net: the slots and the shared network path.
+// ---------------------------------------------------------------------------
+
+// `slot`: the eight slots.
+message SlotGetRequest {}
+
+message SlotsReply {
+  // The eight slots, 0 to 7, in their order.
+  repeated Slot slots = 1;
+}
+
+// A slot as it stands; the reply of every `slot N ...` form.
+message Slot {
+  // 0 to 7.
+  uint32 slot = 1;
+  // off, linux or ethernet.
+  string bound = 2;
+  // Its UDP port on the board; 0 while it is off.
+  uint32 port = 3;
+  // The remote's IPv4 address, dotted.
+  string remote = 4;
+  // The remote's UDP port.
+  uint32 remote_port = 5;
+  // The remote's MAC address, 02:00:00:00:00:01.
+  string remote_mac = 6;
+  // `slot N ethernet` alone: the board's address as written.
+  optional string board = 7;
+}
+
+// `slot N linux PORT`: slot N bound to Linux on the board, its port and its
+// remote's both PORT, its remote 192.0.2.1.
+message SlotLinuxRequest {
+  // 0 to 7.
+  uint32 slot = 1;
+  // 1 to 65535.
+  uint32 port = 2;
+}
+
+// `slot N ethernet PORT REMOTE REMOTE_PORT REMOTE_MAC [board ADDRESS]`:
+// slot N's stream to a computer on the network.
+message SlotEthernetRequest {
+  // 0 to 7.
+  uint32 slot = 1;
+  // The board's port, 1 to 65535.
+  uint32 port = 2;
+  // The remote's IPv4 address, dotted; with to_client, empty.
+  string remote = 3;
+  // 1 to 65535.
+  uint32 remote_port = 4;
+  // The remote's MAC address; with to_client, empty.
+  string remote_mac = 5;
+  // The board's own address; absent: Linux's on eth0, its DHCP lease.
+  optional string board = 6;
+  // The remote is the client's own computer: its address as this
+  // connection sees it, its MAC address from the board's neighbour table.
+  // Refused on the Unix socket.
+  bool to_client = 7;
+}
+
+// `slot N off`: its port 0 and its remote cleared, in one step.
+message SlotOffRequest {
+  // 0 to 7.
+  uint32 slot = 1;
+}
+
+// `net`: the shared path's settings and counts.
+message NetGetRequest {}
+
+// The limit `net mtu` sets.
+enum MtuLimit {
+  MTU_LIMIT_UNSPECIFIED = 0;
+  // What the board receives at all, from the wire.
+  MTU_LIMIT_RX = 1;
+  // To and from Linux.
+  MTU_LIMIT_LINUX = 2;
+  // What a slot sends or takes.
+  MTU_LIMIT_SDR = 3;
+}
+
+// `net mtu rx|linux|sdr BYTES`.
+message NetMtuRequest {
+  // MTU_LIMIT_UNSPECIFIED is refused.
+  MtuLimit limit = 1;
+  // The largest IP packet, 576 to the gateware's largest for that limit,
+  // 9000.
+  uint32 bytes = 2;
+}
+
+// `net burst SDR LINUX`: both applied together. Like the MTUs, they are
+// the board's and outlast the lease (ARCH-108).
+message NetBurstRequest {
+  // The slots' frames in a row while Linux waits, 0 to 255.
+  uint32 sdr = 1;
+  // Linux's frames in a row while the slots wait, 0 to 255.
+  uint32 linux = 2;
+}
+
+// The shared path's settings and counts. Its counts, and the slots' but
+// their bytes, are the gateware's from its reset, wrapping at 2^32.
+message NetReply {
+  // The board's address, 0.0.0.0 until a slot is bound for a computer.
+  string ip = 1;
+  // The largest IP packet the board receives at all, from the wire.
+  uint32 rx_mtu = 2;
+  // The largest IP packet to and from Linux.
+  uint32 linux_mtu = 3;
+  // The largest IP packet a slot sends or takes.
+  uint32 sdr_mtu = 4;
+  // The slots' frames in a row while Linux waits.
+  uint32 sdr_burst = 5;
+  // Linux's frames in a row while the slots wait; 0 counts as 1.
+  uint32 linux_burst = 6;
+  // Frames the MAC delivered marked bad: a wrong check sequence, a
+  // receive error of the PHY, fewer than 60 bytes.
+  uint32 rx_errors = 7;
+  // Frames that Linux's driver did not ask for.
+  uint32 rx_filtered = 8;
+  // Frames from the wire naming the on-board link, 192.0.2.0/24.
+  uint32 rx_local_dropped = 9;
+  // Frames longer than rx_mtu.
+  uint32 rx_oversize = 10;
+  // Frames for Linux longer than linux_mtu.
+  uint32 linux_rx_dropped = 11;
+  // Linux's frames longer than linux_mtu.
+  uint32 linux_tx_dropped = 12;
+  // Linux's frames naming 192.0.2.0/24 that no slot claimed.
+  uint32 linux_tx_local_dropped = 13;
+  // Linux's frames claimed for a slot on the board.
+  uint32 local_to_slots = 14;
+  // The eight slots' counts, 0 to 7, in their order.
+  repeated SlotCounts slots = 15;
+}
+
+// One slot's counts in `net`.
+message SlotCounts {
+  // 0 to 7.
+  uint32 slot = 1;
+  // Payloads delivered to the slot's user, or to nobody.
+  uint32 rx_frames = 2;
+  // Their bytes, extended past 2^32 across the server's reads.
+  uint64 rx_bytes = 3;
+  // Sound frames that did not come from the slot's remote.
+  uint32 rx_filtered = 4;
+  // Frames that found no room, or were not sound.
+  uint32 rx_dropped = 5;
+  // Frames with a wrong IPv4 header or UDP checksum.
+  uint32 rx_checksum = 6;
+  // Payloads sent, to the wire or to Linux.
+  uint32 tx_frames = 7;
+  // Their bytes, extended past 2^32 across the server's reads.
+  uint64 tx_bytes = 8;
+  // Payloads not sent: refused by the slot, or lost by its user inside
+  // the gateware.
+  uint32 tx_dropped = 9;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/iq: the IQ stream and WAV files.
+// ---------------------------------------------------------------------------
+
+// `stream`: the stream's state.
+message StreamGetRequest {}
+
+// `stream rx CHANNELS [SETS]`.
+message StreamRxRequest {
+  // A bit each: 1 channel 1, 2 channel 2, 3 both; 0 switches receive off.
+  uint32 channels = 1;
+  // Sample sets per packet, 1 to 65535; 0 keeps the current.
+  uint32 sets = 2;
+}
+
+// `stream tx on|off`: the stream as the transmit port's source, playing,
+// the amplifier and the chip's transmit, all four on or off.
+message StreamTxRequest {
+  bool on = 1;
+}
+
+// `stream idle MS`: a header-only packet after MS ms without a packet.
+message StreamIdleRequest {
+  // 0 to 2000; 0: never.
+  uint32 ms = 1;
+}
+
+// `stream duplex on|off`: full duplex.
+message StreamDuplexRequest {
+  bool on = 1;
+}
+
+// Every `stream` form's reply, read after the change.
+// Its counts are the gateware's from its reset, wrapping at 2^32.
+message StreamReply {
+  // The channels received, a bit each: 1 channel 1, 2 channel 2, 3 both;
+  // 0: receive off.
+  uint32 rx_channels = 1;
+  // Sample sets in a receive packet.
+  uint32 rx_sets = 2;
+  // Milliseconds without a packet before a header-only one; 0: never.
+  uint32 idle_ms = 3;
+  // 1 while the stream plays what it receives from the ring.
+  uint32 tx_enable = 4;
+  // The ring's free space as every header announces it, in KiB; 65535 is
+  // that much or more; 0 while transmit does not run.
+  uint32 tx_free_kb = 5;
+  // 1 once the ring's memory port answered with an error; cleared when
+  // the stream's transmit goes off.
+  uint32 tx_fault = 6;
+  // The 64-bit sample counter.
+  uint64 counter = 7;
+  // Sample packets whole and handed to slot 1.
+  uint32 rx_packets = 8;
+  // Sample packets not sent for want of the computer's space.
+  uint32 rx_held = 9;
+  // Packets begun and not handed to slot 1.
+  uint32 rx_dropped = 10;
+  // Packets played to their last set.
+  uint32 tx_packets = 11;
+  // Payloads to the board that were not sound.
+  uint32 tx_unknown = 12;
+  // Packets expired, or cut for a set that was not there in time.
+  uint32 tx_late = 13;
+  // Sample packets that found no room, in the skid or in the ring.
+  uint32 tx_overflow = 14;
+  // Packets taken into the ring and emptied when transmit stopped.
+  uint32 tx_flushed = 15;
+  // Sample packets that arrived while transmit did not run.
+  uint32 tx_disabled = 16;
+  // The transmit port's source: 0 zeros, 1 the gateware's pattern, 2 the
+  // stream.
+  uint32 tx_source = 17;
+  // As EnableReply.enable.
+  uint32 enable = 18;
+  // 1: full duplex, receive following transmit packet for packet.
+  uint32 duplex = 19;
+}
+
+// `wav tx FILE [CHANNELS] [at COUNTER] [settle US]` over slot 1 bound for
+// Linux. The client reads FILE and sends it whole; the server opens no file
+// a client names.
+message WavTxRequest {
+  // The WAV file: 16-bit PCM, 2 or 4 channels, 1 to 1048576 sets; its
+  // header and its lengths are checked against its size before a sample
+  // is read.
+  bytes file = 1;
+  // A bit each, 1 to 3, as many as the file holds; 0: as the file holds.
+  uint32 channels = 2;
+  // The first set's sample counter, any; 0: at once.
+  uint64 at = 3;
+  // 0 to 2000000; absent: 10000.
+  optional uint32 settle_us = 4;
+}
+
+// `wav rx FILE SETS [CHANNELS] [settle US] [rate HZ]`. The client writes
+// the reply's file, made new.
+message WavRxRequest {
+  // 1 to 1048576.
+  uint32 sets = 1;
+  // A bit each, 1 to 3; 0: channel 1.
+  uint32 channels = 2;
+  // 0 to 2000000; absent: 10000.
+  optional uint32 settle_us = 3;
+  // The rate the file's header states, 1 to 536870911; 0: the sample
+  // rate.
+  uint32 rate_hz = 4;
+}
+
+// `wav duplex TXFILE RXFILE [TXCHANNELS [RXCHANNELS]] [at COUNTER]
+// [settle US] [rate HZ]`.
+message WavDuplexRequest {
+  // As WavTxRequest.file.
+  bytes tx_file = 1;
+  // As WavTxRequest.channels.
+  uint32 tx_channels = 2;
+  // A bit each, 1 to 3; 0: as tx_channels.
+  uint32 rx_channels = 3;
+  // As WavTxRequest.at.
+  uint64 at = 4;
+  // 0 to 2000000; absent: 10000.
+  optional uint32 settle_us = 5;
+  // As WavRxRequest.rate_hz.
+  uint32 rate_hz = 6;
+}
+
+// Every `wav` form's reply.
+message WavReply {
+  // The first set's sample counter, as sent or as received.
+  uint64 counter = 1;
+  // The sets received, or sent where nothing is received.
+  uint32 sets = 2;
+  // The channels sent, a bit each; 0 for `wav rx`.
+  uint32 tx_channels = 3;
+  // The channels received, a bit each; 0 for `wav tx`.
+  uint32 rx_channels = 4;
+  // The sample rate of the run.
+  uint64 rate_hz = 5;
+  // The time waited.
+  uint32 settle_us = 6;
+  // The sample packets sent to the board.
+  uint32 tx_packets = 7;
+  // The sample packets received.
+  uint32 rx_packets = 8;
+  // The received packets whose first set did not follow the packet
+  // before.
+  uint32 gaps = 9;
+  // `wav rx` and `wav duplex`: the received WAV file, whole.
+  bytes file = 10;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/downmix: the four downmixers.
+// ---------------------------------------------------------------------------
+
+// `downmix`: the four.
+message DownmixGetRequest {}
+
+// A receive channel.
+enum Channel {
+  CHANNEL_UNSPECIFIED = 0;
+  CHANNEL_RX1 = 1;
+  CHANNEL_RX2 = 2;
+}
+
+// `downmix N rx1|rx2 FREQ DECIMATION`.
+message DownmixSetRequest {
+  // 0 to 3.
+  uint32 downmixer = 1;
+  // CHANNEL_UNSPECIFIED is refused; in 1R1T the channel the chip receives.
+  Channel channel = 2;
+  // The band's centre from the receive LO, negative below it, at most
+  // 4294967295 Hz either way; rounded to a step k of the receive rate /
+  // 1024, k from -512 to 511.
+  sint64 frequency_hz = 3;
+  // 4, 8, 16 or 32.
+  uint32 decimation = 4;
+}
+
+// `downmix N off`.
+message DownmixOffRequest {
+  // 0 to 3.
+  uint32 downmixer = 1;
+}
+
+message DownmixReply {
+  // The four downmixers, 0 to 3, in their order.
+  repeated Downmixer downmixers = 1;
+  // The slot the frames go out on, 2.
+  uint32 slot = 2;
+  // A packet's frames.
+  uint32 frames = 3;
+  // Packets stored whole for slot 2, from the gateware's reset, wrapping
+  // at 2^32.
+  uint32 packets = 4;
+  // Packets begun and not handed over, counted as packets are.
+  uint32 dropped = 5;
+}
+
+// One downmixer in `downmix`.
+message Downmixer {
+  // 0 to 3.
+  uint32 downmixer = 1;
+  // rx1 or rx2.
+  string channel = 2;
+  // 0: off.
+  uint32 decimation = 3;
+  // The band's centre in steps.
+  sint32 k = 4;
+  // In Hz; absent without the driver.
+  optional sint64 frequency = 5;
+  // Its samples a second; absent without the driver.
+  optional uint64 rate = 6;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/spectrum: the scan and the fast-lock profiles.
+// ---------------------------------------------------------------------------
+
+// `fastlock SLOT FREQ`: the receive LO tuned and stored as fast-lock
+// profile SLOT, which band SLOT of a scan uses. The AD9361's profiles keep
+// the chip's word, slot (ARCH-027). Needs `init`.
+message FastlockRequest {
+  // 0 to 7.
+  uint32 slot = 1;
+  // The configured part's LO range, as RadioSetRequest.hz.
+  uint64 hz = 2;
+}
+
+message FastlockReply {
+  // The fast-lock profile stored, 0 to 7.
+  uint32 frequency_slot = 1;
+  // The receive LO stored in it.
+  uint64 rx_lo_hz = 2;
+}
+
+// `spectrum`: its registers and counts.
+message SpectrumGetRequest {}
+
+// A spectrum's scale.
+enum Scale {
+  SCALE_UNSPECIFIED = 0;
+  SCALE_LOG2 = 1;
+  SCALE_LINEAR = 2;
+}
+
+// `spectrum BANDS DWELL DELAY [scan_wait W] [blocks ...]`: the scan
+// started, the chip's receive on. Needs `init 1r1t` and slot 3 bound.
+message SpectrumStartRequest {
+  // 1: the receive LO as it is; 2 to 8: the fast-lock profiles 0 to
+  // BANDS - 1, hopped, each stored in this lease.
+  uint32 bands = 1;
+  // Samples per band, 1 to 4294967295, holding a frame after the delay.
+  uint32 dwell = 2;
+  // Samples left out at each band's start, 0 to 4294967295; 0 for one
+  // band.
+  uint32 delay = 3;
+  // Samples after each series, 0 to 4294967295.
+  uint32 scan_wait = 4;
+  // Absent: the whole spectrum in 16 bits, in the fewest blocks that fit.
+  optional SpectrumBlocks blocks = 5;
+}
+
+// The datagrams of one spectrum.
+message SpectrumBlocks {
+  // The first bin, 0 to the FFT's points - 1.
+  uint32 start = 1;
+  // Bins per datagram, 1 to the points, within a payload of slot 3.
+  uint32 size = 2;
+  // Datagrams per frame, 1 to 255, not past the last bin.
+  uint32 count = 3;
+  // 8 or 16 bits.
+  uint32 width = 4;
+  // SCALE_UNSPECIFIED is taken as SCALE_LOG2.
+  Scale scale = 5;
+  // With SCALE_LINEAR, the right shift, 0 to 63.
+  uint32 shift = 6;
+}
+
+// `spectrum off`.
+message SpectrumStopRequest {}
+
+message SpectrumReply {
+  // N: the FFT has 2^N points.
+  uint32 fft_size = 1;
+  // The FFT's points, 2^fft_size.
+  uint32 points = 2;
+  // A scan runs.
+  bool running = 3;
+  // The bands scanned, 1 to 8; 0: none.
+  uint32 bands = 4;
+  // Samples per band.
+  uint32 dwell = 5;
+  // Samples left out at each band's start.
+  uint32 delay = 6;
+  // Samples between two scans.
+  uint32 scan_wait = 7;
+  // The first datagram's first bin.
+  uint32 block_start = 8;
+  // Bins per datagram.
+  uint32 block_size = 9;
+  // Datagrams per spectrum.
+  uint32 block_count = 10;
+  // Bits per bin: 8 or 16.
+  uint32 width = 11;
+  // log2 or linear.
+  string scale = 12;
+  // The linear scale's right shift.
+  uint32 shift = 13;
+  // Spectra sent whole. The four counts are the gateware's from its
+  // reset, wrapping at 2^32.
+  uint32 frames = 14;
+  // Spectra skipped: the spectrum before was not read out yet.
+  uint32 skipped = 15;
+  // Spectra computed and not sent whole.
+  uint32 unsent = 16;
+  // Spectra that could not start: the spectrum before was still closing.
+  uint32 lost = 17;
+  // The band being scanned.
+  uint32 band = 18;
+}
+
+// ---------------------------------------------------------------------------
+// internal/radio/selftest: test signals and the loop's delay.
+// ---------------------------------------------------------------------------
+
+// `loopback on|off`: the chip's digital loopback. Needs `init`.
+message LoopbackRequest {
+  bool on = 1;
+}
+
+message LoopbackReply {
+  // The chip's digital loopback is on.
+  bool loopback = 1;
+}
+
+// Where `tone` puts the chip's test tone.
+enum ToneTarget {
+  TONE_TARGET_UNSPECIFIED = 0;
+  TONE_TARGET_TX = 1;
+  TONE_TARGET_RX = 2;
+}
+
+// `tone tx|rx FRACTION LEVEL [CHANNELS]`. Needs `init`.
+message ToneRequest {
+  // TONE_TARGET_UNSPECIFIED is refused.
+  ToneTarget target = 1;
+  // 1 to 4, in 32nds of the sample rate.
+  uint32 fraction = 2;
+  // 0, 6, 12 or 18 dB below full scale.
+  uint32 level_db = 3;
+  // A bit each, 1 to 3; 0: both.
+  uint32 channels = 4;
+}
+
+// `tone off`.
+message ToneOffRequest {}
+
+message ToneReply {
+  // tx, rx or off.
+  string tone = 1;
+  // The tone's frequency, in 32nds of the sample rate; absent for off.
+  optional uint32 fraction = 2;
+  // Its level in dB below full scale; absent for off.
+  optional uint32 level_db = 3;
+  // Its channels, a bit each; absent for off.
+  optional uint32 channels = 4;
+}
+
+// `loopdelay RXGAIN TXGAIN [FREQ | sweep [STEP]] [internal]
+// [packets N] [duration_ms D]`. Needs slot 1 bound for Linux; sets the
+// chip up itself and puts it back as it found it (ARCH-142). For each
+// carrier, three tests: TX1 to RX1 and TX2 to RX2 in 1R1T at 61.44 MSPS,
+// both pairs in 2R2T at 30.72 MSPS, the RF bandwidths 0.6 of the rate.
+message LoopdelayRequest {
+  // In whole dB (a multiple of 1000), -100000 to 100000; the command
+  // line's word has no default.
+  sint32 rx_gain_mdb = 1;
+  // 0 to -89750, in steps of 250; the command line's word has no default.
+  sint32 tx_gain_mdb = 2;
+  // One carrier, within the AD9361's LO range; 0: a sweep over that
+  // range.
+  uint64 hz = 3;
+  // The sweep's step, 1 MHz to the range's highest carrier; 0: 100 MHz.
+  // Refused with hz.
+  uint64 step_hz = 4;
+  // Through the chip's internal digital loopback.
+  bool internal = 5;
+  // Per test, the longest it measures, 1 to 60000; 0: no bound, the test
+  // runs until its packets are summed.
+  uint32 duration_ms = 6;
+  // Per test, the replies it sums, 1 to 1 000 000; 0: 10 000.
+  uint32 packets = 7;
+  // Per test, the batches its replies are cut into, 1 to 10 000 and to
+  // its packets; 0: 20.
+  uint32 batches = 8;
+  // Each channel's finished data too: each batch's delay and phase, the
+  // first reply, the mean of all and the mean's correlation (ARCH-142).
+  bool data = 9;
+}
+
+message LoopdelayReply {
+  // The chip: AD9361.
+  string part = 1;
+  // The first carrier measured.
+  uint64 first_hz = 2;
+  // The last carrier measured.
+  uint64 last_hz = 3;
+  // The sweep's step; 0 for one carrier.
+  uint64 step_hz = 4;
+  // The carriers measured.
+  uint32 frequencies = 5;
+  // The tests run, a configuration at a carrier each.
+  uint32 tests = 6;
+  // The packets sent in all tests.
+  uint32 packets = 7;
+  // Each test's longest measuring time; 0 for none.
+  uint32 duration_ms = 8;
+  // internal or external.
+  string path = 9;
+  // Every test, as Progress.loopdelay sent it when it ended.
+  repeated LoopdelayTest results = 10;
+  // The replies summed in all tests.
+  uint32 summed = 11;
+  // Each test's replies asked for.
+  uint32 packets_per_test = 12;
+}
+
+// One test of `loopdelay`: its frequency, its configuration and its figures.
+message LoopdelayTest {
+  // The carrier.
+  uint64 freq_hz = 1;
+  // The configuration's name.
+  string config = 2;
+  // internal or external.
+  string path = 3;
+  // The sample rate, as the chip reads it back.
+  uint64 rate_hz = 4;
+  // The receive RF bandwidth, as the chip reads it back.
+  uint64 rx_bandwidth_hz = 5;
+  // The transmit RF bandwidth, as the chip reads it back.
+  uint64 tx_bandwidth_hz = 6;
+  // The receive LO, as the chip reads it back.
+  uint64 rx_lo_hz = 7;
+  // The transmit LO, as the chip reads it back.
+  uint64 tx_lo_hz = 8;
+  // The receive gain, as the chip reads it back.
+  sint32 rx_gain_mdb = 9;
+  // The transmit gain, as the chip reads it back.
+  sint32 tx_gain_mdb = 10;
+  // The sets of a packet.
+  uint32 sets = 11;
+  // The longest measuring time asked for; 0 for none.
+  uint32 duration_ms = 12;
+  // The test's time as measured, from its first packet to its end.
+  uint32 elapsed_ms = 13;
+  // The packets sent.
+  uint32 packets = 14;
+  // Replies summed a second, from summed and elapsed_ms.
+  uint32 per_second = 15;
+  // The packets sent whose reply was neither summed nor drained.
+  uint32 lost = 16;
+  // Each receive channel's figures.
+  repeated LoopdelayChannel channels = 17;
+  // The replies summed, coherently (ARCH-142).
+  uint32 summed = 18;
+  // The replies refused: another counter, channels or sets.
+  uint32 refused = 19;
+  // The replies taken after the test's end, not summed.
+  uint32 drained = 20;
+  // How the test ended: done (every reply summed) or time (duration_ms
+  // passed).
+  string end = 21;
+  // The batches the replies were summed in.
+  uint32 batches = 22;
+  // With data, the replies summed in each batch, in order.
+  repeated uint32 batch_replies = 23;
+}
+
+// One receive channel of a test: the delay and the fit's figures of the
+// coherent sum of its replies, and the spread of its batches' delays
+// (ARCH-142).
+message LoopdelayChannel {
+  // The receive channel, 1 or 2.
+  uint32 rx = 1;
+  // The replies summed, 0 when the sum held no pulse.
+  uint32 measured = 2;
+  // The delay of the replies' sum, in sets.
+  double delay_sets = 3;
+  // The deviation of the batches' delays, in sets.
+  double deviation_sets = 4;
+  // The shortest of the batches' delays, in sets.
+  double min_sets = 5;
+  // The longest of the batches' delays, in sets.
+  double max_sets = 6;
+  // The delay of the replies' sum, in ns.
+  double delay_ns = 7;
+  // The deviation of the batches' delays, in ns.
+  double deviation_ns = 8;
+  // The fit's gain.
+  double gain_db = 9;
+  // The fit's signal-to-noise ratio.
+  double snr_db = 10;
+  // The largest magnitude of a summed reply's sample, in dB of full
+  // scale.
+  double peak_dbfs = 11;
+  // The same, as a share of full scale.
+  double peak_fs = 12;
+  // The share of the summed replies' samples above 90 % of full scale.
+  double clipped = 13;
+  // More than 0.1 % of the samples were clipped.
+  bool clipping = 14;
+  // The standard error of the delay, from the batches' delays, in sets.
+  double standard_error_sets = 15;
+  // The same, in ns.
+  double standard_error_ns = 16;
+  // The batches whose sum held the pulse.
+  uint32 batches = 17;
+  // The band-limited correlation's magnitude at the delay.
+  double correlation = 18;
+  // The fit's phase.
+  double phase_deg = 19;
+  // The fit's image rejection.
+  double image_db = 20;
+  // The fit's IQ gain imbalance.
+  double gain_imbalance_db = 21;
+  // The fit's IQ phase imbalance.
+  double phase_imbalance_deg = 22;
+  // The fit's DC, in dB of full scale.
+  double dc_dbfs = 23;
+  // The other channel's stray into this one, with two channels.
+  double stray_db = 24;
+  // With data, each batch's delay, in sets, in order; NaN for a batch
+  // whose sum held no pulse.
+  repeated double batch_delays_sets = 25;
+  // With data, each batch's fit's phase, in degrees; NaN alike.
+  repeated double batch_phases_deg = 26;
+  // With data, the first reply summed, as received, set by set: its real
+  // parts, in shares of full scale.
+  repeated float reply_re = 27;
+  // With data, the same reply's imaginary parts.
+  repeated float reply_im = 28;
+  // With data, the mean of the replies summed, set by set: its real
+  // parts, in shares of full scale.
+  repeated float mean_re = 29;
+  // With data, the mean's imaginary parts.
+  repeated float mean_im = 30;
+  // With data, the band-limited correlation of the mean with the pulse,
+  // its magnitude at each lag of the window, its largest 1.
+  repeated float correlation_lags = 31;
+}
+
+// ---------------------------------------------------------------------------
+// internal/clock: the board's clock (ARCH-112).
+// ---------------------------------------------------------------------------
+
+// `time`: the clock's state.
+message TimeGetRequest {}
+
+// `clock reset`: the clock's floor cleared, on the card too, and a query
+// now, answered with the state when it is done; a second while one is
+// under way is answered with that one's result. It runs beside the radio's
+// worker, and the query in the clock's own goroutine (ARCH-114). The
+// floor is the highest synchronised time the clock has reached, which no
+// reply more than an hour below is taken; after a forged jump forward that
+// three agreeing replies let through, only this clears it (ARCH-112). Of
+// kind KIND_LOCAL: on the board alone, over SSH or the console
+// (`zesdr-credential clock reset`), never from the network.
+message ClockResetRequest {}
+
+message TimeReply {
+  // The last reply is within the interval and passed its checks.
+  bool synchronised = 1;
+  // The time server asked.
+  string server = 2;
+  // The system clock's offset from it at the last reply.
+  sint64 offset_us = 3;
+  // The last good reply; 0 for none.
+  int64 last_sync = 4;
+  // The time server's stratum at the last good reply: 1 a server with a
+  // reference clock of its own; 0 for none.
+  uint32 stratum = 5;
+}
+
+// ---------------------------------------------------------------------------
+// internal/auth: credentials, made on the board alone (ARCH-103).
+// ---------------------------------------------------------------------------
+
+// `token mint --expires D`: a token signed by the board's own key. Refused
+// while the clock is not synchronised.
+message TokenMintRequest {
+  // The lifetime in seconds, from now: 60 to 7776000 (90 days), so that a
+  // forgotten token lapses and no expiry wraps.
+  uint32 lifetime_s = 1;
+}
+
+message TokenMintReply {
+  // The base64url text of a SignedToken, without padding.
+  string token = 1;
+  // Its 16 random bytes, named in the board's log.
+  bytes id = 2;
+  // Its expiry, in seconds of UTC.
+  int64 expires = 3;
+}
+
+// `key add`: a key granted, its file written by its fingerprint.
+message KeyAddRequest {
+  // One OpenSSH line, `ssh-ed25519 AAAA... comment`.
+  string key = 1;
+}
+
+message KeyAddReply {
+  // The key's fingerprint, the SHA-256 of its raw public key in
+  // lower-case hex: its file's name.
+  string fingerprint = 1;
+  // The file written.
+  string path = 2;
+}
+
+// `password set`: the web password, read by the command line from its
+// standard input, never from its arguments; kept as a salted PBKDF2 hash.
+message PasswordSetRequest {
+  string password = 1;
+}
+
+message PasswordSetReply {}
+
+// ---------------------------------------------------------------------------
+// The token (ARCH-106).
+// ---------------------------------------------------------------------------
+
+// What a token says. It carries no level: there is one access (ARCH-103).
+// Every field is required: a token without its expiry, its minting
+// instant, a 16-byte id or its signer is refused, and so is one with a
+// field this server does not know.
+message Token {
+  // Its expiry, in seconds of UTC.
+  int64 expires = 1;
+  // Its minting instant, in seconds of UTC: not taken before it.
+  int64 not_before = 2;
+  // 16 random bytes, named in the board's log.
+  bytes id = 3;
+  // The signing key's fingerprint, the SHA-256 of its raw public key in
+  // lower-case hex: its file's name in the signers' directory.
+  string signer = 4;
+}
+
+// A token as it travels: the bytes of a Token and the signer's Ed25519
+// signature, so that no re-encoding is ever signed or checked. The token is
+// taken only if the key in the signer's file, named by Token.signer,
+// verifies the signature.
+message SignedToken {
+  bytes token = 1;
+  // Over the bytes of the ASCII text "zesdr.v1 token", a zero byte, and
+  // `token`: the text keeps it apart from the login's signature and from
+  // anything else a signer's key signs.
+  bytes signature = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Events: what the server pushes.
+// ---------------------------------------------------------------------------
+
+message Event {
+  oneof event {
+    ControlEvent control = 1;
+    CredentialEvent credential = 2;
+    Progress progress = 3;
+    Changed changed = 4;
+    Snapshot snapshot = 5;
+    ClockEvent clock = 6;
+  }
+}
+
+// The lease's state, to every authenticated client when it changes, and
+// the queue's place and the lease's end to the client they concern.
+message ControlEvent {
+  // Who has the lease now.
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // Nobody: the radio is powered down.
+    STATE_FREE = 1;
+    // Granted, its holder's heartbeat alive.
+    STATE_HELD = 2;
+    // The holder lost: transmit off, the grace running, no connection
+    // holding the lease.
+    STATE_GRACE = 3;
+  }
+  // Why a lease ended.
+  enum End {
+    END_UNSPECIFIED = 0;
+    END_RELEASED = 1;
+    // The grace ran out.
+    END_LAPSED = 2;
+    // The holder's token expired, with no grace.
+    END_EXPIRED = 3;
+    // The holder's key file or token signer was deleted.
+    END_REVOKED = 4;
+    END_SERVER_STOPPING = 5;
+  }
+  oneof event {
+    LeaseState lease = 1;
+    // To a waiting client, with its AcquireControl's id: its place, 1 the
+    // next.
+    uint32 queued = 2;
+    // To the client whose lease ended.
+    End ended = 3;
+  }
+}
+
+// The lease as it stands.
+message LeaseState {
+  ControlEvent.State state = 1;
+  uint64 epoch = 2;
+  // The holder, for a person: the credential's kind and its fingerprint,
+  // token id or Unix user. Empty when free.
+  string holder = 3;
+  // In STATE_GRACE: the seconds left.
+  uint32 grace_s = 4;
+  // Clients waiting.
+  uint32 waiting = 5;
+}
+
+// The connection's own credential (ARCH-106, ARCH-104).
+message CredentialEvent {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // 5 minutes and 1 minute before a token's expiry.
+    EXPIRING = 1;
+    // At the expiry; the connection is closed behind it.
+    EXPIRED = 2;
+    // The key's file or the token's signer deleted; the connection is
+    // closed behind it.
+    REVOKED = 3;
+  }
+  Kind kind = 1;
+  int64 expires = 2;
+  uint32 seconds_left = 3;
+}
+
+// A long request's progress, with its id.
+message Progress {
+  // What it does now, for a person, as the command line shows it on
+  // standard error.
+  string phase = 1;
+  // The share done, 0 to 1; absent when not known.
+  optional float fraction = 2;
+  // The time left; absent when not known.
+  optional uint32 seconds_left = 3;
+  // What the request reports as it goes.
+  oneof detail {
+    LoopdelayTest loopdelay = 10;
+  }
+}
+
+// The holder changed something: to every other client that has logged in,
+// after the reply; never after a request marked reads. A watcher that shows the state subscribes to it rather
+// than reading again on every change (ARCH-114).
+message Changed {
+  // The request's name, its field in ClientMessage.request.
+  string request = 1;
+  uint64 epoch = 2;
+}
+
+// The subscribed reads (SubscribeRequest), one each, in the order of its
+// requests.
+message Snapshot {
+  repeated Reading readings = 1;
+}
+
+// One subscribed read and its reply, or its error.
+message Reading {
+  // The request's name, as in SubscribeRequest.requests.
+  string request = 1;
+  Response response = 2;
+}
+
+// The clock's synchronisation gained or lost (ARCH-112).
+message ClockEvent {
+  bool synchronised = 1;
+  string server = 2;
+}
