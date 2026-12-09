@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * zynq-zesdr.dtsi: what every ZeSDR board's device tree shares, for Linux
+ * booted by zynq-boot
+ *
+ * Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+ *    developed at Bitqan Systems Design (bitqan.ae)
+ *         From Idea to Manufacturable Product
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Alternatively, this file may be used under the terms of the GNU General
+ * Public License, version 2 only: it includes the kernel's zynq-7000.dtsi,
+ * which is under that licence, and the device tree built from the two is
+ * used under it.
+ */
+
+/*
+ * The part of the PS and the gateware that every board of ZeSDR wires alike
+ * (ARCH-127): the gateware's clock and register space, the PS's clock, the
+ * L2 cache's prefetch, the W25Q256JV on the QSPI controller and its
+ * partitions, the system watchdog, the AD9361's SPI port, the microSD slot
+ * on SD0 and the gateware's own Ethernet block. A board's .dts includes it
+ * and adds its own: its model, its memory and the IQ ring at its top, its
+ * console's UART and its LED. What the boot chain adds is written by
+ * zynq-boot's bootgen.py into the board's DTB in the flash image:
+ * /chosen/bootargs, the /reserved-memory phram regions of linux.img.
+ * Nothing else of the PS is enabled: the PL's devices get their nodes with
+ * their drivers.
+ */
+
+#include "xilinx/zynq-7000.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	aliases {
+		spi0 = &qspi;
+		spi1 = &spi0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/*
+	 * The board's .dts adds its IQ ring here, at the top of its memory
+	 * (REQ-IQ-004); zynq-boot's bootgen.py adds its own regions.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+	};
+
+	/*
+	 * The gateware's sys clock, 125 MHz from the board's 40 MHz reference:
+	 * the clock of the GEM-compatible block's registers and DMA, which the
+	 * macb driver asks for by name. Linux cannot switch or change it.
+	 */
+	gem_clk: clock-gem {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <125000000>;
+	};
+
+	/*
+	 * The gateware's register space behind GP0, one to one with the PS's
+	 * addresses (REQ-DEV-004); the label says whose it is, the
+	 * simple-bus makes its children devices. Its nodes are not here but in
+	 * zesdr-csr.dtsi, which the gateware's build generates from its
+	 * register blocks and the Linux build takes from the board's gateware
+	 * (REQ-DEV-006; included at the end, ARCH-051): a node per block
+	 * that user space may open, named after the block at its place
+	 * (SCOPE-003), and the driver's node, gem, with its address and
+	 * interrupt alone; the driver's other properties are added behind the
+	 * include. "bitqan,zesdr-csr" binds a block's node to UIO
+	 * (uio_pdrv_genirq with that of_id on the kernel's command line): a
+	 * /dev/uioN per block, named after its node, which the radio server
+	 * opens at the build's addresses (REQ-APP-005, ARCH-094).
+	 */
+	zesdr: fpga-bus@40000000 {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x40000000 0x40000000 0x40000000>;
+	};
+
+	/*
+	 * The board's status LED, the one zynq-boot blinks its codes on
+	 * (zynq-boot's DC-ARCH-BOOT-014): off at the handoff, left off by the
+	 * driver, then user space's, found by its function
+	 * (/sys/class/leds/<colour>:status, REQ-BRD-005). Its trigger is the
+	 * pattern trigger, so that a blink code runs in the kernel's timer.
+	 * The board's .dts gives its colour and its line.
+	 */
+	leds {
+		compatible = "gpio-leds";
+
+		led_status: led-status {
+			function = LED_FUNCTION_STATUS;
+			default-state = "off";
+			linux,default-trigger = "pattern";
+		};
+	};
+};
+
+/*
+ * The boards' 33.333 MHz PS clock. No clock of the PS enters the fabric,
+ * which runs on its own PLL (ARCH-006): FCLK0 to FCLK3 stay off, here as in
+ * the gateware's PS settings.
+ */
+&clkc {
+	ps-clk-frequency = <33333333>;
+	fclk-enable = <0x0>;
+};
+
+/*
+ * The L2 cache's prefetch as zynq-boot sets it for its DDR loops
+ * (prefetch control 0x70000007): data and instruction prefetch, double
+ * line fill, prefetch offset 7.
+ */
+&L2 {
+	arm,double-linefill = <1>;
+	arm,prefetch-offset = <7>;
+	prefetch-data = <1>;
+	prefetch-instr = <1>;
+};
+
+/*
+ * The QSPI flash, a W25Q256JV on both boards: for Linux 40 MHz at most,
+ * without the feedback clock. With the reference clock at 150 MHz, as
+ * zynq-boot leaves it (IO PLL / 12), the driver divides by 4: 37.5 MHz.
+ * Single line both ways, with the 4-byte opcodes of the 32 MiB flash. The
+ * driver is built into the kernel; the persistent store is mounted after
+ * boot (REQ-BRD-004).
+ *
+ * Its partitions (REQ-BRD-004): boot, 0-12 MiB, the flash image
+ * (zynq-boot, the bitstream, linux.img), which may grow to 12 MiB and which
+ * fw_update rewrites; persistent, 12 MiB to the end, the JFFS2 store.
+ */
+&qspi {
+	status = "okay";
+	num-cs = <1>;
+	assigned-clocks = <&clkc 10>;
+	assigned-clock-rates = <150000000>;
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <40000000>;
+		spi-rx-bus-width = <1>;
+		spi-tx-bus-width = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "boot";
+				reg = <0x0 0xc00000>;
+			};
+
+			partition@c00000 {
+				label = "persistent";
+				reg = <0xc00000 0x1400000>;
+			};
+		};
+	};
+};
+
+/*
+ * The system watchdog resets the system on timeout (zynq-boot's
+ * DC-ARCH-BOOT-013); zynq-boot arms it before the kernel starts.
+ */
+&watchdog0 {
+	reset-on-timeout;
+	timeout-sec = <10>;
+};
+
+/*
+ * The AD9361's SPI port on the PS's SPI0, routed to its pins through EMIO
+ * (the gateware's arch/zynq7000/ps7.py; the control lines in the order of
+ * PS_LINES, bitqan/rfic/layouts.py), chip select SS0: SPI
+ * mode 1 (CPHA), at most 10 MHz.
+ * No kernel driver claims "adi,ad9361": S25sdr binds spidev
+ * to it, /dev/spidev1.0, for the radio server in user space
+ * (REQ-APP-005, ARCH-094).
+ */
+&spi0 {
+	status = "okay";
+	num-cs = <1>;
+
+	ad9361@0 {
+		compatible = "adi,ad9361";
+		reg = <0>;
+		spi-cpha;
+		spi-max-frequency = <10000000>;
+	};
+};
+
+/*
+ * The microSD slot on SD0, MIO 40-45 (REQ-APP-001). On both boards its
+ * card detect reaches no pin of the PS and it has no write protect line:
+ * the controller polls the slot for a card (broken-cd), about once a
+ * second.
+ */
+&sdhci0 {
+	status = "okay";
+	broken-cd;
+	disable-wp;
+};
+
+/* The gateware's register blocks, generated by its build (REQ-DEV-006). */
+#include "zesdr-csr.dtsi"
+
+/*
+ * The Ethernet port's driver's block, gem, at the address and interrupt the
+ * generated node gives it (ARCH-051): GEM-compatible registers for the
+ * mainline macb driver, unpatched (REQ-NET-007), its interrupt on
+ * IRQ_F2P[0], its DMA through the PS's HP0 and HP1 into Linux's memory (not
+ * coherent with the processors' caches, and not to be marked so:
+ * REQ-NET-007). "cdns,macb" is the generic binding: the driver finds a GEM
+ * by its registers and gives it its default set-up, scatter-gather on and
+ * jumbo frames allowed (REQ-NET-007). The link is fixed: the gateware sets
+ * up the PHY itself, and the block has no MDIO for the driver. No MAC
+ * address: the network script sets the board's own from /persistent
+ * (REQ-NET-007), which the driver writes to the block. The PL must be
+ * configured before the driver touches it: zynq-boot loads the bitstream
+ * before Linux starts.
+ */
+&gem {
+	compatible = "cdns,macb";
+	interrupt-parent = <&intc>;
+	clocks = <&gem_clk>, <&gem_clk>;
+	clock-names = "pclk", "hclk";
+	phy-mode = "rgmii-id";
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+	};
+};

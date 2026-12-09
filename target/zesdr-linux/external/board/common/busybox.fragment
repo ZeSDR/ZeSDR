@@ -1,0 +1,57 @@
+#
+# busybox.fragment: the board's changes to Buildroot's BusyBox configuration
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# No log files of any kind (REQ-BRD-009): no syslogd, klogd or logger,
+# no utmp or wtmp (and so no last). No su: root is reached through sudo
+# only (REQ-BRD-006). No crond. flash_eraseall for the persistent
+# store's first format (REQ-BRD-004). The applets live in the cramfs,
+# whose pages are inflated only when read, so the rest of Buildroot's
+# default set costs nothing at boot.
+# CONFIG_SYSLOGD is not set
+# CONFIG_KLOGD is not set
+# CONFIG_LOGGER is not set
+# CONFIG_FEATURE_UTMP is not set
+# CONFIG_FEATURE_WTMP is not set
+# CONFIG_LAST is not set
+# CONFIG_SU is not set
+# CONFIG_CROND is not set
+# No devmem: no program on the board reads or writes physical memory
+# (REQ-APP-005), and the kernel has no /dev/mem for it.
+# CONFIG_DEVMEM is not set
+CONFIG_FLASH_ERASEALL=y
+# Files to and from the board over the serial console as base64, checked
+# by MD5 (host/console.py push and pull; REQ-BRD-007).
+CONFIG_BASE64=y
+CONFIG_MD5SUM=y
+# Compressed archives (firmware updates, backups of the persistent store):
+# gzip and gunzip are in the default set; bzip2 too, and tar's -z and -j.
+CONFIG_BZIP2=y
+CONFIG_FEATURE_SEAMLESS_GZ=y
+CONFIG_FEATURE_SEAMLESS_BZ2=y
+# nc, with UDP (-u, -p): Linux reaches the SDR's slots with it by hand and
+# in the board tests (REQ-NET-005). Buildroot's default has no nc.
+CONFIG_NC=y
+CONFIG_NC_110_COMPAT=y
+# The clock set once by hand, as ntpdate would: ntpd -q -n -p SERVER
+# (REQ-NET-007). A client only: no server, no configuration file.
+CONFIG_NTPD=y
+# CONFIG_FEATURE_NTPD_SERVER is not set
+# CONFIG_FEATURE_NTPD_CONF is not set

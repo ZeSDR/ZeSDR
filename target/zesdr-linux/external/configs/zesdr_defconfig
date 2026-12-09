@@ -1,0 +1,104 @@
+#
+# zesdr_defconfig: Buildroot for every ZeSDR board, booted by zynq-boot
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Cortex-A9 with NEON, musl, the builder image's toolchain; kernel.org's stable
+# kernel 7.3.6, unpatched, as an LZ4 zImage; a read-only cramfs root built
+# from BusyBox, Dropbear and sudo; the overlay, users and post-build checks
+# (REQ-DEV-001, REQ-BRD-003, -009, -004, -006, -010); wireguard-tools' wg for
+# the kernel's WireGuard (REQ-NET-010). One build for every board: the kernel
+# and the root are the same on each, and their files are in board/common/.
+# Each board's device tree is its own (board/<board>/), compiled by the
+# project's Makefile from the built kernel's tree (make linux, make
+# linux-dtb), not by Buildroot, so that a board's DTB takes its own
+# gateware's register nodes.
+
+BR2_arm=y
+BR2_cortex_a9=y
+BR2_ARM_ENABLE_NEON=y
+BR2_ARM_ENABLE_VFP=y
+BR2_ARM_FPU_NEON=y
+BR2_ARM_EABIHF=y
+
+# Every download checked against a hash: Buildroot's own, or the external
+# tree's for the kernel (patches/linux/linux.hash).
+BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/patches"
+
+# The builder image's toolchain, made by Buildroot of this version for the
+# same architecture: gcc 14, musl, the headers of the kernel below (7.3.6,
+# which this Buildroot knows as "6.19 or later"). Buildroot checks the
+# compiler's version and the C library, and the headers only as at least
+# 6.19; the Makefile holds the image to this Buildroot and this kernel.
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="/opt/zesdr/sdk"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabihf"
+BR2_TOOLCHAIN_EXTERNAL_GCC_14=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_6_19=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+
+BR2_TARGET_GENERIC_HOSTNAME="zesdr"
+BR2_TARGET_GENERIC_ISSUE=""
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+# BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
+# BR2_TARGET_GENERIC_GETTY is not set
+# BR2_TARGET_ENABLE_ROOT_LOGIN is not set
+BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/users.table"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/post-build.sh"
+BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/post-fakeroot.sh"
+
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.3.6"
+BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/linux.config"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_LZ4=y
+# BR2_LINUX_KERNEL_INSTALL_TARGET is not set
+
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/busybox.fragment"
+BR2_PACKAGE_DROPBEAR=y
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+BR2_PACKAGE_DROPBEAR_SMALL=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+# BR2_PACKAGE_DROPBEAR_WTMP is not set
+# BR2_PACKAGE_DROPBEAR_LASTLOG is not set
+BR2_PACKAGE_DROPBEAR_LOCALOPTIONS_FILE="$(BR2_EXTERNAL_ZESDR_LINUX_PATH)/board/common/dropbear-localoptions.h"
+BR2_PACKAGE_GESFTPSERVER=y
+BR2_PACKAGE_CRUN=y
+BR2_PACKAGE_LIBCAP=y
+BR2_PACKAGE_SUDO=y
+
+BR2_TARGET_ROOTFS_CRAMFS=y
+# BR2_TARGET_ROOTFS_CRAMFS_XIP is not set
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_OPTIMIZE_FAST=y
+BR2_PACKAGE_ZYNQ_MEMSPEED=y
+BR2_PACKAGE_FW_UPDATE=y
+BR2_PACKAGE_ZESDR_LAUNCH=y
+BR2_PACKAGE_ZYNQ_BOOT_DONE=y
+BR2_PACKAGE_MDNSD=y
+BR2_PACKAGE_MDNSD_SSH_SERVICE=y
+# wg alone: wg-quick needs bash, which the image does not have.
+BR2_PACKAGE_WIREGUARD_TOOLS=y

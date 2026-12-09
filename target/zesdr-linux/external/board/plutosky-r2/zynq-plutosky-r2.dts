@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * zynq-plutosky-r2.dts: the PlutoSky R2 for Linux booted by zynq-boot
+ *
+ * Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+ *    developed at Bitqan Systems Design (bitqan.ae)
+ *         From Idea to Manufacturable Product
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Alternatively, this file may be used under the terms of the GNU General
+ * Public License, version 2 only: it includes the kernel's zynq-7000.dtsi
+ * (through zynq-zesdr.dtsi), which is under that licence, and the device
+ * tree built from them is used under it.
+ */
+
+/*
+ * The R2's own part of the device tree (DC-HW-PLUTO-*): two DDR3L chips
+ * on 32 bits, 1 GiB at 0, UART1 on MIO 8-9 as the console, the IQ ring at
+ * the memory's top, the white LED on MIO 7. The rest is every board's
+ * (zynq-zesdr.dtsi).
+ */
+
+/dts-v1/;
+#include "zynq-zesdr.dtsi"
+
+/ {
+	model = "OpenSourceSDRLab PlutoSky R2";
+	compatible = "opensourcesdrlab,plutosky-r2", "xlnx,zynq-7000";
+
+	aliases {
+		serial0 = &uart1;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x40000000>;
+	};
+};
+
+/*
+ * The IQ stream's transmit ring: the top 64 MiB of the memory, which the
+ * gateware reads and writes through the PS's HP2 (REQ-IQ-004; the
+ * gateware's board facts RING_BASE and RING_SIZE have the same place, held
+ * here by hand because the device tree reads no header). Linux neither
+ * maps nor uses it.
+ */
+&{/reserved-memory} {
+	iq-ring@3c000000 {
+		reg = <0x3c000000 0x04000000>;
+		no-map;
+	};
+};
+
+/*
+ * The white LED on PS_LED, MIO 7, through R78 to ground, lit when the pin
+ * is high: /sys/class/leds/white:status.
+ */
+&led_status {
+	color = <LED_COLOR_ID_WHITE>;
+	gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
+};
+
+&uart1 {
+	status = "okay";
+};
