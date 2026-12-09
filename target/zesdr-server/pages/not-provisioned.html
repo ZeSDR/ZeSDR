@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!--
+  not-provisioned.html: the page of a board without a web password
+
+  Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+     developed at Bitqan Systems Design (bitqan.ae)
+          From Idea to Manufacturable Product
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+
+  SPDX-License-Identifier: Apache-2.0
+
+  The radio server's default page; a file of the same name in pages/ in
+  the server's directory on the card is served in its place (ARCH-109).
+  It is shown before a login, so it names nothing of the board and loads
+  nothing from it.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZeSDR: no web password</title>
+</head>
+<body>
+<h1>No web password</h1>
+<p>This board's microSD card has no web password, so its pages are closed. The
+password is set on the board, over SSH or its serial console, never from the
+network: run <code>sudo zesdr-credential password set</code> with the password
+on its standard input, from a file or a pipe, and print it on the card's
+label.</p>
+</body>
+</html>
