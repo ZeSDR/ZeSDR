@@ -1,0 +1,50 @@
+#
+# flash-debug.yaml: a board's debug flash image: zynq-boot, the bitstream,
+# the debug build of Linux with early printk
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The layout bootgen.py puts together, run by make image-assemble DEBUG=1 (and
+# so make image DEBUG=1), for every board: the Makefile writes it for the build
+# into its directory, build/<board> (or its build without features, ARCH-131),
+# the path of its device tree for @DTB@ and of the build's copy of Linux's
+# images for @LINUX@, and its paths are relative to there. Linux from
+# build/<board>/linux-debug (make linux DEBUG=1: DEBUG_LL, EARLY_PRINTK); the
+# command line prints everything, early printk and the time of every initcall,
+# and stays on a panic for reading; it binds the built-in UIO driver as
+# flash.yaml's does. For debugging only, never shipped (zynq-boot's
+# DC-ARCH-BOOT-012).
+
+output: boot-debug.bin
+
+# The image stays within the flash's boot partition, 0 to 12 MiB: behind it
+# is Linux's persistent store (the DTS's partitions).
+flash:
+  window: 12M
+fsbl: boot/boot.bin
+
+bitstream: gateware/bitstream/zesdr.bit
+
+kernel:
+  load: 0x02000000              # linux.img at 32 MiB, far above the
+                                # unpacked kernel, which starts at 0x8000
+  dtb: "@DTB@"
+  zimage: "@LINUX@/zImage"
+  rootfs: "@LINUX@/rootfs.cramfs"
+  cmdline: "console=ttyPS0,115200 earlyprintk initcall_debug uio_pdrv_genirq.of_id=bitqan,zesdr-csr"

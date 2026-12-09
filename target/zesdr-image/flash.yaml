@@ -1,0 +1,49 @@
+#
+# flash.yaml: a board's production flash image: zynq-boot, the bitstream,
+# Linux
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The layout bootgen.py puts together, run by make image-assemble (and so make
+# image), for every board: the Makefile writes it for the build into its
+# directory, build/<board> (or its build without features, ARCH-131), the path
+# of its device tree for @DTB@ and of the build's copy of Linux's images for
+# @LINUX@, and its paths are relative to there. The kernel's command line is
+# quiet and reboots at once on a crash; never earlyprintk here
+# (DC-ARCH-BOOT-012): that is flash-debug.yaml's. It binds the built-in UIO
+# driver to the gateware's register blocks (uio_pdrv_genirq.of_id, the
+# compatible of the gateware's export).
+
+output: boot.bin
+
+# The image stays within the flash's boot partition, 0 to 12 MiB: behind it
+# is Linux's persistent store (the DTS's partitions).
+flash:
+  window: 12M
+fsbl: boot/boot.bin
+
+bitstream: gateware/bitstream/zesdr.bit
+
+kernel:
+  load: 0x02000000              # linux.img at 32 MiB, far above the
+                                # unpacked kernel, which starts at 0x8000
+  dtb: "@DTB@"
+  zimage: "@LINUX@/zImage"
+  rootfs: "@LINUX@/rootfs.cramfs"
+  cmdline: "console=ttyPS0,115200 quiet panic=1 oops=panic uio_pdrv_genirq.of_id=bitqan,zesdr-csr"
