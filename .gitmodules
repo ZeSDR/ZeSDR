@@ -1,0 +1,12 @@
+[submodule "target/zynq-boot"]
+	path = target/zynq-boot
+	url = https://github.com/ZeSDR/zynq-boot.git
+	shallow = true
+[submodule "target/zesdr-server/3rdparty/no-OS"]
+	path = target/zesdr-server/3rdparty/no-OS
+	url = https://github.com/analogdevicesinc/no-OS.git
+	shallow = true
+[submodule "tools/zesdr-play/3rdparty/tomlplusplus"]
+	path = tools/zesdr-play/3rdparty/tomlplusplus
+	url = https://github.com/marzer/tomlplusplus.git
+	shallow = true

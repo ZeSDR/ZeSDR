@@ -1,0 +1,24 @@
+# zynq-boot's packages: bootgen's, which makes the boot image.
+-r target/zynq-boot/requirements.txt
+
+# The client's arrays, the gateware's packet readers and the waterfall's
+# spectra.
+numpy        == 2.5.5
+
+# The waterfall: its picture and its text.
+pillow       == 13.0.0
+
+# The waterfall's FFTs and windows.
+scipy        == 1.18.1
+
+# The board's serial console (host/console.py).
+pyserial     == 3.5
+
+# The radio server's Python client (host/zesdr_client): the protocol's
+# messages (zesdr_pb2.py, generated from zesdr.proto), the WebSocket that
+# carries them, the Ed25519 key that logs in, and bcrypt, with which
+# cryptography decrypts an OpenSSH key file that has a passphrase.
+protobuf     == 7.36.2
+websockets   == 17.4
+cryptography == 51.0.0
+bcrypt       == 5.1.0

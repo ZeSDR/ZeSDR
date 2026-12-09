@@ -1,0 +1,18 @@
+# Worktrees of the branches in work, one directory each.
+/scratch/
+# The Python environment (make venv), every build's output (make clean) and
+# every download, kept by make clean; make clean_all deletes all three.
+/.venv/
+/build/
+/cache/
+__pycache__/
+# The code generated for the radio server and its client before every
+# build, from the protocol, the packet formats, the shared constants and the
+# gateware's register export (ARCH-098): never committed.
+/target/zesdr-server/api/zesdr.pb.go
+/target/zesdr-server/api/packet_types.go
+/target/zesdr-server/api/*_format.go
+/target/zesdr-server/internal/config/zesdr_constants.go
+/target/zesdr-server/internal/regs/csr.go
+/host/zesdr_client/_pb/zesdr_pb2.py
+/host/zesdr_client/zesdr_constants.py

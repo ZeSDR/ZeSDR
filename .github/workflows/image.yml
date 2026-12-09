@@ -1,0 +1,76 @@
+#
+# image.yml: builds every board's flash image
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# One job, in the builder image the board's targets run in, as the
+# runner's user: the loader's sources, the gateware release named below,
+# fetched from ZeSDR-gateware's releases page and checked against its
+# SHA256SUMS, pinned here by its SHA-256, then make image for each board of
+# Linux's external tree in turn (ARCH-130); cache/ is kept between runs.
+# The image is the Makefile's BUILDER_IMAGE, named alike here.
+
+name: image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: "0.1"
+
+jobs:
+  image:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    container:
+      image: ghcr.io/zesdr/zesdr-builder:0.4@sha256:5cff6e088a385afae22d17cf77225261f287cb33e23b7896e6a29abd3c587b61
+      options: --user 1001
+    env:
+      HOME: /tmp
+    steps:
+      # The whole history, for git describe.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git submodule update --init --recursive --depth 1 target/zynq-boot
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: cache
+          key: downloads-${{ hashFiles('Makefile', 'target/zesdr-linux/Makefile', 'target/zesdr-linux/external/configs/*', 'target/zesdr-linux/external/board/common/patches/linux/linux.hash') }}
+          restore-keys: downloads-
+      # The release of every board, from zesdr.org's index, each tarball
+      # checked against the index's SHA-256 and its line written into
+      # SHA256SUMS, which make gateware checks it against.
+      - run: |
+          release=$RUNNER_TEMP/gateware-release
+          make -s gateware-download ZESDR_RELEASE_PATH="$release"
+          echo "ZESDR_RELEASE_PATH=$release" >> "$GITHUB_ENV"
+          echo "BOARDS=$(make -s -f target/zesdr-linux/boards.mk --eval 'boards: ; @echo $(ZESDR_BOARDS)' boards)" >> "$GITHUB_ENV"
+      # Every board's image.
+      - run: |
+          for board in $BOARDS; do
+              make image BOARD=$board
+          done
