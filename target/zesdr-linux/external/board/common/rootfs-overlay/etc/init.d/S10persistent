@@ -1,0 +1,91 @@
+#!/bin/sh
+#
+# S10persistent: the persistent store on the rest of the QSPI flash, checked,
+# mounted where it is ZeSDR's, its tree made
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run by rcS in the background (REQ-BRD-004): the boot never waits for
+# it. The flash's partitions are the device tree's (zynq-zesdr.dtsi):
+# boot, which fw_update writes, and persistent. The partition is mounted
+# where it holds JFFS2: where one of its erase blocks starts with a JFFS2
+# node (magic 0x1985). JFFS2 marks every block it erases, so a store whose
+# first block lost its marker (power taken during an erase) still has it in
+# the others and is mounted as it is: putting that block right is JFFS2's
+# own (REQ-BRD-009). A partition with no JFFS2 at all (a vendor's firmware,
+# or nothing) is left as it is, neither formatted nor
+# mounted: a boot never erases the flash (ARCH-136), and the board runs
+# without the store, its console the way in. With the argument "format",
+# as zesdr-make-store runs it on the operator's word, such a partition
+# is formatted (flash_eraseall -j) and then mounted. A read that fails
+# formats nothing: the board runs without the store.
+# Then the configuration that lives in the flash (/persistent/etc, reached
+# from /etc by relative links) and zesdr's tree. The random seed and the SSH
+# host key are S15seed's, the MAC address S20network's. One line on the
+# console for a format or a failure; no log file.
+
+PROC_MTD=/proc/mtd                      # The flash's partitions,
+DEV=/dev                                # their devices,
+PERSISTENT=/persistent                  # and the store's mount point.
+JFFS2_MAGIC=1985                        # A JFFS2 node's first 16 bits.
+mode=$1                                 # "format" on the operator's word.
+. "${0%/*}/wait-for"                    # wait_for, beside this script.
+
+# jffs2_in DEVICE SIZE ERASE: 0 when one of the erase blocks of DEVICE
+# starts with a JFFS2 node, 1 when none does, 2 when a block cannot be
+# read. The blocks are read in order, up to the first that has one.
+jffs2_in() {
+    offset=0
+    while [ $offset -lt $2 ]; do
+        magic=$(hexdump -s $offset -n 2 -e '1/2 "%04x"' $1) || return 2
+        [ "$magic" != $JFFS2_MAGIC ] || return 0
+        offset=$((offset + $3))
+    done
+    return 1
+}
+
+# The partition: its device, size and erase size (/proc/mtd's "mtdN:
+# SIZE ERASESIZE "NAME"", in hex).
+wait_for 50 grep -q '"persistent"' $PROC_MTD
+set -- $(grep '"persistent"' $PROC_MTD)
+if [ $# -lt 3 ]; then
+    echo "persistent: no flash partition named persistent"
+    exit 1
+fi
+mtd=${1%:}
+size=$((0x$2))
+erase=$((0x$3))
+
+# Without JFFS2 left as it is, or formatted on the operator's word; not
+# mounted when a block cannot be read.
+jffs2_in $DEV/$mtd $size $erase
+case $?$mode in
+1format)
+    echo "persistent: no JFFS2 in any erase block of /dev/$mtd: formatting it"
+    flash_eraseall -j -q $DEV/$mtd || exit 1;;
+1*) echo "persistent: no ZeSDR store on /dev/$mtd: the flash is left as it is; sudo zesdr-backup keeps it on the card, sudo zesdr-make-store makes a store in its place"
+    exit 1;;
+2*) echo "persistent: /dev/$mtd cannot be read: the board runs without the store"
+    exit 1;;
+esac
+mount $PERSISTENT || exit 1
+
+mkdir -p $PERSISTENT/etc/dropbear $PERSISTENT/home/zesdr/.ssh
+chown zesdr:zesdr $PERSISTENT/home/zesdr $PERSISTENT/home/zesdr/.ssh
+chmod 0700 $PERSISTENT/home/zesdr $PERSISTENT/home/zesdr/.ssh

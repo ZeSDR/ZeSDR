@@ -1,0 +1,76 @@
+#!/bin/sh
+#
+# led: the status LED from user space: on, off, blink codes as zynq-boot's,
+# or a pattern of its own
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage:
+#   led on | off
+#   led blink <count> [<repeats>]     count flashes, then a pause
+#   led pattern "<brightness> <ms> ..." [<repeats>]
+# The repeats are -1, for ever, the default, or a count from 1. A blink code is
+# zynq-boot's: flashes of 50 ms at 0.5 s steps, then 3 s dark (REQ-BRD-005,
+# zynq-boot's DC-ARCH-BOOT-014). It runs in the kernel's pattern trigger, so
+# nothing stays running here. Each step is a pair of tuples, the second of zero
+# length: the trigger fades between tuples of different brightness and steps
+# only between equal ones.
+
+LED_SYSFS=/run/led                      # The status LED, linked by S05led at boot.
+FLASH_MS=50
+STEP_MS=500
+PAUSE_MS=3000
+
+usage() {
+    echo "usage: led on | off | blink <count> [<repeats>] | pattern \"<b> <ms> ...\" [<repeats>]" >&2
+    exit 2
+}
+
+play() {        # play <pattern> <repeats>: repeats -1 or a count from 1, else the usage
+    case "$2" in -1) ;; ''|*[!0-9]*) usage ;; *[1-9]*) ;; *) usage ;; esac
+    if [ ! -d $LED_SYSFS ]; then
+        echo "led: no status LED at $LED_SYSFS (S05led links it at boot)" >&2
+        exit 1
+    fi
+    if [ "$(sed 's/.*\[\(.*\)\].*/\1/' $LED_SYSFS/trigger)" != pattern ]; then
+        echo "led: the trigger is not pattern any more (as root: echo pattern > $LED_SYSFS/trigger)" >&2
+        exit 1
+    fi
+    echo "$1" > $LED_SYSFS/pattern && echo "$2" > $LED_SYSFS/repeat
+}
+
+case "$1" in
+on)  play "1 1000 1 0" -1 ;;
+off) play "0 1000 0 0" -1 ;;
+blink)
+    case "$2" in ''|*[!0-9]*|0) usage ;; esac
+    p=
+    i=1
+    while [ $i -lt "$2" ]; do
+        p="$p 1 $FLASH_MS 1 0 0 $((STEP_MS - FLASH_MS)) 0 0"
+        i=$((i + 1))
+    done
+    play "$p 1 $FLASH_MS 1 0 0 $((STEP_MS - FLASH_MS + PAUSE_MS)) 0 0" "${3:--1}"
+    ;;
+pattern)
+    [ -n "$2" ] || usage
+    play "$2" "${3:--1}"
+    ;;
+*) usage ;;
+esac

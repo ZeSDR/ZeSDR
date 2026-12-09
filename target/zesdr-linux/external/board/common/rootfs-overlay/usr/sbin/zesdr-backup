@@ -1,0 +1,99 @@
+#!/bin/sh
+#
+# zesdr-backup: the whole flash backed up onto the microSD card and
+# checked
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage, as root: zesdr-backup
+#
+# The whole flash backed up onto the microSD card and checked (REQ-BRD-014,
+# ARCH-136): what zesdr-make-permanent does first, and what a board whose
+# flash is to be changed by hand does before it. In order:
+#   1. both of the flash's partitions read onto the card by fw_update -r,
+#      within one window (zesdr-launch write, ARCH-134), into
+#      backup/<host name>-boot.bin and -persistent.bin; a backup already
+#      there under those names is kept, and none is made again;
+#   2. the page cache dropped, so that the card is read, and each file
+#      compared with its partition (fw_update -v);
+#   3. the way back said: fw_update -R writes each file back.
+# A backup that cannot be made or is not the flash removes the files it
+# made. It writes nothing to the flash. Exit status 0 when the backup is on
+# the card, 1 when it is not, 2 for a wrong command line.
+
+CARD_DIR=/media/sd                              # The card,
+BACKUP=$CARD_DIR/backup                         # and the flash's backup on it.
+MTD=/proc/mtd                                   # The flash's partitions:
+PARTITION=boot                                  # the image's
+STORE_PARTITION=persistent                      # and the store's.
+DROP_CACHES=/proc/sys/vm/drop_caches            # The page cache, dropped by writing 3.
+
+LABEL='%-11s %s\n'                              # The tools' labelled lines.
+HINT_ROOM="free some room on the card (32 MiB), or use another card, and run it again"
+
+# fail MESSAGE [HINT]: MESSAGE and HINT labelled on standard error, exit 1.
+fail() {
+    printf "$LABEL" Error "$1" >&2
+    [ -z "$2" ] || printf "$LABEL" Hint "$2" >&2
+    exit 1
+}
+
+# say LABEL TEXT: one labelled line on standard error.
+say() {
+    printf "$LABEL" "$1" "$2" >&2
+}
+
+# drop MESSAGE: the files this run made removed within a window, then
+# MESSAGE as the run's failure.
+drop() {
+    zesdr-launch write -- rm -f "$BACKUP/$host-$PARTITION.bin" \
+        "$BACKUP/$host-$STORE_PARTITION.bin" >/dev/null
+    fail "$1" "$HINT_ROOM"
+}
+
+# The command line, the caller, the card and the flash.
+[ $# -eq 0 ] || { echo "usage: zesdr-backup" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || fail "not root" "sudo zesdr-backup"
+mountpoint -q "$CARD_DIR" || fail "no card at $CARD_DIR" "put a FAT32 card in the slot"
+for part in $PARTITION $STORE_PARTITION; do
+    grep -q "\"$part\"\$" "$MTD" || fail "no flash partition \"$part\" in $MTD"
+done
+host=$(hostname)
+
+# A backup that is there is kept; else both partitions onto the card in
+# one window, then each read back from the card and compared.
+if [ -f "$BACKUP/$host-$PARTITION.bin" ] && [ -f "$BACKUP/$host-$STORE_PARTITION.bin" ]; then
+    say Backup "kept, made before: $BACKUP/$host-*.bin"
+else
+    say Backup "the whole flash onto the card, $BACKUP/$host-*.bin ..."
+    zesdr-launch write -- sh -c 'mkdir -p "$1" &&
+        fw_update -s -r -d "$2" "$1/$4-$2.bin" && fw_update -s -r -d "$3" "$1/$4-$3.bin"' \
+        backup "$BACKUP" $PARTITION $STORE_PARTITION "$host" >/dev/null ||
+        drop "the flash could not be backed up onto the card: nothing has been written"
+    say Verify "the backup read back from the card and compared with the flash ..."
+    echo 3 > "$DROP_CACHES"
+    for part in $PARTITION $STORE_PARTITION; do
+        fw_update -s -v -d $part "$BACKUP/$host-$part.bin" >/dev/null ||
+            drop "the backup on the card is not the flash: nothing has been written"
+    done
+    say Backup "$BACKUP/$host-$PARTITION.bin and $host-$STORE_PARTITION.bin: the flash as it was, checked"
+fi
+
+# The way back.
+say Undo "the flash as it was, from the card: sudo fw_update -R -d $PARTITION $BACKUP/$host-$PARTITION.bin, then -d $STORE_PARTITION likewise"

@@ -1,0 +1,119 @@
+#!/bin/sh
+#
+# S22wireguard: the WireGuard tunnel wg0, from the persistent store's
+# configuration, or none
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run by rcS as a job of its own, after S20network (the peers are reached
+# over eth0), so that nothing of the boot waits for it; and by root to
+# apply a changed configuration (REQ-NET-010). One run at a time: a run
+# waits for the lock LOCK that another holds, so that two never delete
+# each other's tunnel.
+#   1. a wg0 that exists is deleted, so that a file that is gone switches
+#      the tunnel off and a changed one starts from no tunnel;
+#   2. without CONF nothing more: no interface, no socket, no line;
+#   3. CONF holds the board's private key: one that root does not own, or
+#      that anyone else may read or write, is refused with one line; so is
+#      one without a PrivateKey or an Address, which would open a port
+#      for nothing (a file cut short). The file is read once, whole; a
+#      line that ends in CR LF is read as one that ends in LF;
+#   4. wg0 made (the kernel's own WireGuard, built in), CONF given to wg
+#      setconf without the Address lines of its [Interface], wg-quick's,
+#      which wg refuses; each of those addresses added, whose subnets are
+#      the routes; the link up; one line with the addresses and the port.
+# A step that fails, or a signal, deletes wg0 again and says which: the
+# board has the configured tunnel or none. wg setconf refuses every other
+# key of wg-quick's (PreUp, PostUp, DNS, ...), so no command of the file
+# runs. wg's own messages go nowhere: they quote the file's lines, the
+# private key among them. An Endpoint given by name is resolved once, as
+# the script runs, with at most WG_RESOLVE_RETRIES retries of wg's; then
+# the tunnel fails, and nothing runs the script again when the network
+# comes (REQ-NET-010).
+
+CONF=/persistent/etc/wireguard/wg0.conf
+LOCK=/run/wireguard.lock
+NET=/sys/class/net
+OWNER=0                                 # root's user ID.
+WG=wg0
+WG_RESOLVE_RETRIES=10
+
+set -f                                  # No pathname expansion of the file's words.
+
+# delete: wg0 deleted, where it exists.
+delete() {
+    [ ! -e $NET/$WG ] || ip link delete $WG
+}
+
+# fail STEP: wg0 deleted, one line naming STEP, the script's end.
+fail() {
+    delete
+    echo "wireguard: $1 failed: no tunnel"
+    exit 1
+}
+
+# interface MODE: the file's text, $conf, read as wg-quick reads its keys,
+# in any case, a line's CR dropped, the Address lines in [Interface]
+# alone: with MODE address their addresses, blank-separated; with MODE wg
+# the file without those lines; with MODE key its PrivateKey lines.
+interface() {
+    printf '%s\n' "$conf" | awk -v mode=$1 '
+        { sub(/\r$/, ""); line = $0; sub(/#.*/, "", line); lower = tolower(line) }
+        lower ~ /^[ \t]*\[/ { section = lower; gsub(/[ \t]/, "", section) }
+        section == "[interface]" && lower ~ /^[ \t]*address[ \t]*=/ {
+            if (mode == "address") { sub(/^[^=]*=/, "", line); gsub(/,/, " ", line); print line }
+            next
+        }
+        section == "[interface]" && lower ~ /^[ \t]*privatekey[ \t]*=/ && mode == "key" { print "key" }
+        mode == "wg" { print }'
+}
+
+# One run at a time: the lock, held until the script ends.
+exec 9>> $LOCK
+flock 9
+
+delete
+[ -e $CONF ] || exit 0
+trap 'delete; echo "wireguard: interrupted: no tunnel"; exit 1' INT TERM HUP
+
+# The mode and the owner, as ls -ln shows them.
+set -- $(ls -ln $CONF)
+case $1:$3 in
+-r[w-]-------*:$OWNER) ;;
+*)  echo "wireguard: $CONF is not root's alone: not used"
+    exit 1;;
+esac
+
+# A key and an address, or nothing: the file read once, whole.
+conf=$(cat $CONF) || fail "reading $CONF"
+addresses=$(interface address)
+if [ -z "$(interface key)" ] || [ -z "$(echo $addresses)" ]; then
+    echo "wireguard: $CONF has no PrivateKey or no Address: not used"
+    exit 1
+fi
+
+# The tunnel, step by step.
+ip link add $WG type wireguard || fail "ip link add"
+interface wg | WG_ENDPOINT_RESOLUTION_RETRIES=$WG_RESOLVE_RETRIES \
+    wg setconf $WG /proc/self/fd/0 2>/dev/null || fail "wg setconf"
+for address in $addresses; do
+    ip address add $address dev $WG || fail "the address $address"
+done
+ip link set $WG up || fail "ip link set up"
+echo "wireguard: $WG $(echo $addresses | tr ' ' ,), port $(wg show $WG listen-port)"

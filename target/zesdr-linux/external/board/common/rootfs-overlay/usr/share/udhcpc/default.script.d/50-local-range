@@ -1,0 +1,52 @@
+#!/bin/sh
+#
+# 50-local-range: the board's own address range on the interface, put back
+# after every event of the DHCP client
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# A hook of udhcpc's script (Buildroot's default.script runs every
+# executable here with the event as its argument and udhcpc's variables,
+# $interface among them). The on-board link's addresses are
+# /etc/local-link's (REQ-NET-005): Linux's end on the interface, and the
+# SDR's side with this interface's MAC inverted but for its two flag bits
+# (unicast, locally administered), in a permanent neighbour entry, so
+# Linux never asks for it.
+#
+# udhcpc's script handles the interface's first address with ifconfig,
+# whichever that is: it takes it off when it starts (deconfig) and writes
+# the leased one over it (bound, renew). The on-board address may be that
+# first one, so it and the entry are put back here each time: also without
+# a lease.
+
+SYS_NET=/sys/class/net                  # The interfaces,
+LOCAL_LINK=/etc/local-link              # the on-board link's addresses.
+. $LOCAL_LINK
+[ -n "$interface" ] && [ -e $SYS_NET/$interface/address ] || exit 0
+
+# A MAC address with every bit inverted but unicast and locally
+# administered.
+inverted() {
+    set -- $(echo $1 | tr : ' ')
+    printf '%02x:%02x:%02x:%02x:%02x:%02x' $((0x$1 ^ 0xfc)) $((0x$2 ^ 0xff)) \
+        $((0x$3 ^ 0xff)) $((0x$4 ^ 0xff)) $((0x$5 ^ 0xff)) $((0x$6 ^ 0xff))
+}
+
+ip addr add $LINK_LINUX/$LINK_PREFIX dev $interface 2>/dev/null     # Fails if it is there.
+arp -i $interface -s $LINK_SDR $(inverted $(cat $SYS_NET/$interface/address))

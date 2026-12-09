@@ -1,0 +1,35 @@
+#
+# fstab: the board's file systems
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The read-only cramfs root, tmpfs with size limits wherever
+# writing is needed, the persistent JFFS2 store (REQ-BRD-009, -004),
+# the microSD card's mount points (/media/sd...; REQ-APP-001).
+# No log files: nothing is mounted for them, nothing writes them.
+proc            /proc        proc    defaults                    0 0
+sysfs           /sys         sysfs   defaults                    0 0
+devpts          /dev/pts     devpts  gid=5,mode=620              0 0
+tmpfs           /tmp         tmpfs   mode=1777,size=8m,nosuid    0 0
+tmpfs           /run         tmpfs   mode=0755,size=1m,nosuid    0 0
+tmpfs           /var         tmpfs   mode=0755,size=2m,nosuid    0 0
+tmpfs           /home        tmpfs   mode=0755,size=64m,nosuid   0 0
+tmpfs           /root        tmpfs   mode=0700,size=1m,nosuid    0 0
+tmpfs           /media       tmpfs   mode=0755,size=64k,nosuid   0 0
+mtd:persistent  /persistent  jffs2   noauto,noatime              0 0

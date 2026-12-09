@@ -1,0 +1,85 @@
+#!/bin/sh
+#
+# S20network: Ethernet for Linux: the board's own MAC address and host name,
+# DHCP, mDNS
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run by rcS in the background, after S10persistent and S15seed
+# (REQ-NET-007):
+#   1. eth0 from the Cadence GEM driver (macb, as mainline has it, built
+#      into the kernel) for the gateware's GEM-compatible block
+#      (REQ-NET-007);
+#   2. the board's MAC address, from /persistent/etc/mac-address, made on
+#      the first boot from the kernel's generator (/dev/random waits until
+#      it is ready): random, locally administered, unicast; set while eth0
+#      is down. The driver writes it to the block, where the gateware takes
+#      it as the board's address;
+#   3. the host name from it: zesdr- and its last two bytes in upper-case
+#      hex (zesdr-A39F), so boards on one network never share a name;
+#   4. eth0 up, DHCP (BusyBox's udhcpc, -b: it returns with the lease, or
+#      after its first round of requests and goes on asking in the
+#      background; it sends the host name), one console line with the
+#      leased address or "no DHCP lease yet": nothing waits here for a
+#      lease that may never come, the radio's devices and the card's
+#      watcher follow at once (rcS); the address is board-address's. A
+#      hook of udhcpc's script adds the on-board link (/etc/local-link),
+#      Linux's address and the neighbour entry for the SDR's side, after
+#      each of its events, with or without a lease
+#      (/usr/share/udhcpc/default.script.d/50-local-range,
+#      REQ-NET-005). The client asks once a second (-T 1), nine times
+#      before it goes to the background (-t 9), and again 5 s after a
+#      round without a lease (-A 5); -T 1 is also its wait for the answer
+#      to each request, a renewal and a rebind (REQ-NET-007);
+#   5. mdnsd, which announces <host name>.local and the services in
+#      /etc/mdns.d (SSH on port 22).
+# Without the persistent store the driver's address, new at every boot, is
+# used. No log files: udhcpc's and mdnsd's messages go nowhere.
+
+PERSISTENT=/persistent                  # The store's mount point,
+SYS_NET=/sys/class/net                  # the interfaces,
+RANDOM_DEV=/dev/random                  # the kernel's generator.
+mac_file=$PERSISTENT/etc/mac-address
+. "${0%/*}/wait-for"                    # wait_for, beside this script.
+
+wait_for 50 [ -e $SYS_NET/eth0 ] || { echo "network: no eth0"; exit 1; }
+
+if mountpoint -q $PERSISTENT; then
+    if [ ! -s $mac_file ]; then
+        hex=$(hexdump -n 6 -e '6/1 "%02x"' $RANDOM_DEV)
+        first=$(( (0x${hex%??????????} & 0xfe) | 0x02 ))
+        mac=$(printf '%02x%s' $first "${hex#??}" | sed 's/../&:/g; s/:$//')
+        echo $mac > $mac_file.new && mv $mac_file.new $mac_file
+    fi
+    mac=$(cat $mac_file)
+    ifconfig eth0 hw ether $mac || echo "network: setting the MAC address $mac failed"
+else
+    echo "network: no persistent store: the MAC address changes at every boot"
+fi
+mac=$(cat $SYS_NET/eth0/address)
+
+name=zesdr-$(echo $mac | tr -d : | cut -c9-12 | tr a-f A-F)
+hostname $name
+
+ifconfig eth0 up
+udhcpc -b -T 1 -t 9 -A 5 -i eth0 -x hostname:$name >/dev/null 2>&1
+mdnsd
+
+ip=$(board-address)                     # The leased address, if any.
+echo "network: $name.local, $mac, ${ip:-no DHCP lease yet}"

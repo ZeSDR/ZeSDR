@@ -1,0 +1,132 @@
+#!/bin/sh
+#
+# zesdr-make-permanent: the flash backed up onto the microSD card and
+# checked, then the card's BOOT.BIN written into it and its store made
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage, as root: zesdr-make-permanent
+#
+# The image a board booted from its card, or any image on the card as BOOT.BIN,
+# made the flash's (REQ-BRD-014), in one deliberate act, the only one that
+# changes a flash the boot found without a ZeSDR store (ARCH-136):
+#   1. the whole flash backed up onto the card and checked by zesdr-backup,
+#      which says the way back; a backup that cannot be made or is not the
+#      flash stops it before anything is written;
+#   2. the image copied into a tmpfs of its own (the size of the flash's boot
+#      partition), the card ejected (ARCH-135), then written by fw_update,
+#      which refuses an image of another board or a damaged one before it
+#      writes anything, and reads the partition back;
+#   3. where the boot found no store, the store made on the operator's word
+#      by zesdr-make-store: formatted, mounted, the board's name kept, and
+#      the board's SSH key taken at once, without a reboot.
+# Its exit status is fw_update's, or 1. From the write on, the end signals
+# are ignored: a write once begun is finished. The closing words follow the
+# boot's source (zesdr-boot) and the board (its first compatible): booted
+# from the card, the boot switch to set to QSPI and the power to cycle;
+# booted from the flash, the next reset. The tmpfs is unmounted on every
+# path; the card stays ejected until it is taken out and put in again, or
+# the next boot.
+
+CARD_DIR=/media/sd                              # The card,
+CARD=$CARD_DIR/BOOT.BIN                         # its image,
+COMPATIBLE=/proc/device-tree/compatible         # The board's names, its own first.
+MTD=/proc/mtd                                   # The flash's partitions,
+PARTITION=boot                                  # the image's.
+STORE=/persistent                               # The board's store, on the same flash.
+SPARE_KIB=1024                                  # The tmpfs beyond the partition's size.
+
+LABEL='%-11s %s\n'                              # The tools' labelled lines.
+HINT_CARD="take the card out and put it in again, or reboot, to have it back"
+
+# fail MESSAGE [HINT]: MESSAGE and HINT labelled on standard error, exit 1.
+fail() {
+    printf "$LABEL" Error "$1" >&2
+    [ -z "$2" ] || printf "$LABEL" Hint "$2" >&2
+    exit 1
+}
+
+# say LABEL TEXT: one labelled line on standard error.
+say() {
+    printf "$LABEL" "$1" "$2" >&2
+}
+
+# switch_text BOARD: where the boot switch is set for QSPI on BOARD.
+switch_text() {
+    case $1 in
+        microphase,antsdr-e200) echo 'set the switch "BOOT QSPI SD" to QSPI' ;;
+        opensourcesdrlab,plutosky-r2) echo 'set the BOOT switch to QSPI: switch 1 up, switch 2 down' ;;
+        *) echo "set the boot switch to QSPI" ;;
+    esac
+}
+
+# partition_kib NAME: the size of the flash's partition NAME in KiB, from
+# $MTD; nothing when there is no such partition.
+partition_kib() {
+    size=$(sed -n "s/^mtd[0-9]*: \([0-9a-f]*\) [0-9a-f]* \"$1\"$/\1/p" "$MTD" | head -n 1)
+    [ -z "$size" ] || echo $(( 0x$size / 1024 ))
+}
+
+# The command line, the caller, the card and the flash.
+[ $# -eq 0 ] || { echo "usage: zesdr-make-permanent" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || fail "not root" "sudo zesdr-make-permanent"
+[ -f "$CARD" ] || fail "no $CARD" "put the card with the image as BOOT.BIN in the slot"
+kib=$(partition_kib $PARTITION)
+[ -n "$kib" ] || fail "no flash partition \"$PARTITION\" in $MTD"
+had_store=0
+mountpoint -q "$STORE" && had_store=1
+
+# The flash backed up onto the card and checked, before anything is written.
+zesdr-backup || exit 1
+
+# The image into a tmpfs of its own, unmounted on every path.
+dir=$(mktemp -d) || fail "cannot make a directory for the image"
+trap 'umount "$dir" 2>/dev/null; rmdir "$dir"' EXIT
+trap 'exit 1' INT TERM HUP
+mount -t tmpfs -o "size=$((kib + SPARE_KIB))k,mode=0700" tmpfs "$dir" ||
+    fail "cannot mount a tmpfs at $dir"
+cp "$CARD" "$dir/BOOT.BIN" || fail "cannot copy $CARD" "an image larger than the partition is no image of this board"
+
+# The card released, then the flash written: fw_update's checks first. From
+# here on a write once begun is finished.
+zesdr-launch eject || fail "cannot release the card" "end what uses it (a shell in /media/sd) and run it again"
+trap '' INT TERM HUP
+if [ $had_store -eq 1 ]; then
+    fw_update -d "$PARTITION" -m "$STORE" "$dir/BOOT.BIN"
+else
+    fw_update -d "$PARTITION" "$dir/BOOT.BIN"
+fi || {
+    status=$?
+    printf "$LABEL" Card "ejected: $HINT_CARD" >&2
+    exit $status
+}
+
+# The store made where the boot found none, on the operator's word.
+[ $had_store -eq 1 ] || zesdr-make-store || fail "the store could not be made" \
+    "the flash holds the image: reboot, then sudo zesdr-make-store"
+
+# What to do next.
+source=$(zesdr-boot)
+board=$(tr '\0' '\n' < "$COMPATIBLE" | head -n 1)
+case $source in
+    sd)   next="power the board off, $(switch_text "$board"), power it on" ;;
+    qspi) next="it boots at the next reset (sudo reboot)" ;;
+    *)    next="with the boot switch at QSPI it boots from it" ;;
+esac
+say Next "the flash holds the card's image: $next"

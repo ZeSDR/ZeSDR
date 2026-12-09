@@ -1,0 +1,94 @@
+#!/bin/sh
+#
+# S25sdr: the AD9361's SPI port and the gateware's registers for user space
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run by rcS in the background, after S20network (REQ-APP-005; ARCH-094,
+# -111, -113: the radio's devices are the radio server's, in its container
+# on the card):
+#   1. /run/zesdr, the board's user's, mode 0750: the radio server's Unix
+#      socket's directory, which zesdr-launch binds into every container;
+#   2. the gateware's register blocks, UIO devices: uio_pdrv_genirq,
+#      built into the kernel with the nodes compatible "bitqan,zesdr-csr"
+#      for its of_id (the kernel's command line), makes a /dev/uioN per
+#      block, named after its node, "rfic@4000c000". The build's
+#      zesdr-csr.dtsi gives a node to every block user space may open and
+#      to no other, so every UIO device of a node with that compatible is
+#      treated alike: root's and the group zesdr-server's, mode 0660,
+#      given here (the kernel and mdev -s, which runs before this script,
+#      leave every UIO device root's, mode 0600, post-build.sh), and a link
+#      named after its node, /dev/zesdr/rfic and so on (their numbers
+#      follow the order of probing; the server finds them so). No block is
+#      named here; a UIO device of another driver stays root's. Without a
+#      register block (a kernel command line without the of_id) a console
+#      line says so and the script ends there: the radio server cannot run
+#      without its registers;
+#   3. the GPIO chip of the chip's control lines linked as /dev/zesdr/gpio;
+#   4. spidev (built into the kernel, as spi-cadence, the PS's SPI0
+#      driver) bound to the AD9361's device-tree node, spi1.0 (compatible
+#      "adi,ad9361", which no kernel driver claims), by driver_override:
+#      /dev/spidev1.0 appears, linked as /dev/zesdr/spi, last, so that the
+#      link means that every device and /run/zesdr are there (the card's
+#      script waits for it); mdev gives it and /dev/gpiochip0 to root and
+#      the group zesdr-server (post-build.sh);
+#   5. one console line: the devices are ready.
+# Nothing touches the chip: RESETB is low from power-up (the GPIO's output
+# and the gateware's reset both hold it). The radio server's start, from
+# the card, sets it up once and holds it (ARCH-116, REQ-BRD-008).
+
+SYS_SPI=/sys/bus/spi                    # The SPI bus,
+SYS_UIO=/sys/class/uio                  # the UIO devices,
+DEV=/dev                                # the device nodes,
+RUN=/run                                # and the runtime files.
+COMPATIBLE=bitqan,zesdr-csr             # The register blocks' nodes.
+node=spi1.0
+. "${0%/*}/wait-for"                    # wait_for, beside this script.
+
+mkdir -p $RUN/zesdr && chown zesdr:zesdr $RUN/zesdr && chmod 750 $RUN/zesdr ||
+    echo "sdr: no $RUN/zesdr"
+mkdir -p $DEV/zesdr
+
+blocks=0
+for u in $SYS_UIO/uio*; do
+    # No device (the pattern's own word) or no device-tree node: no block.
+    [ -r $u/device/of_node/compatible ] || continue
+    case " $(tr '\0' ' ' < $u/device/of_node/compatible)" in
+    *" $COMPATIBLE "*)                  # A register block's device.
+        blocks=$((blocks + 1))
+        n=${u##*/}
+        wait_for 50 [ -e $DEV/$n ] && chgrp zesdr-server $DEV/$n && chmod 660 $DEV/$n || echo "sdr: no $DEV/$n"
+        name=$(cat $u/name)
+        ln -sfn ../$n $DEV/zesdr/${name%%@*};;
+    esac
+done
+if [ $blocks -eq 0 ]; then
+    echo "sdr: no register blocks (uio_pdrv_genirq.of_id on the kernel's command line?)"
+    exit 1
+fi
+wait_for 50 [ -e $DEV/gpiochip0 ] || { echo "sdr: no $DEV/gpiochip0"; exit 1; }
+ln -sfn ../gpiochip0 $DEV/zesdr/gpio
+wait_for 50 [ -e $SYS_SPI/devices/$node ] || { echo "sdr: no SPI device $node"; exit 1; }
+
+echo spidev > $SYS_SPI/devices/$node/driver_override
+[ -e $SYS_SPI/devices/$node/driver ] || echo $node > $SYS_SPI/drivers/spidev/bind
+wait_for 50 [ -e $DEV/spidev1.0 ] || { echo "sdr: no $DEV/spidev1.0"; exit 1; }
+ln -sfn ../spidev1.0 $DEV/zesdr/spi
+
+echo "sdr: ready, the AD9361 held in reset"

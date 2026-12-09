@@ -1,0 +1,77 @@
+#!/bin/sh
+#
+# zesdr-make-store: the persistent store made on the flash, on the
+# operator's word
+#
+# Copyright (c) 2026 Milosch Meriac <meriac@bitqan.ae>
+#    developed at Bitqan Systems Design (bitqan.ae)
+#         From Idea to Manufacturable Product
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage, as root: zesdr-make-store
+#
+# The persistent store made on the flash where the boot found none
+# (ARCH-136): the one act that formats the store's partition, which no boot
+# does, for a board whose flash holds none; zesdr-make-permanent runs it.
+# In order:
+#   1. a store already mounted is left as it is, and nothing is done;
+#   2. the partition formatted and mounted, its tree made
+#      (S10persistent format), whatever it held: another firmware's data
+#      there is erased;
+#   3. the board's MAC address kept in it, so that its name stays through
+#      the next boot (one already there left as it is);
+#   4. S15seed run, which makes SSH's host key once a seed is there, so
+#      that the key given next over the console (console.py provision) is
+#      taken without a reboot.
+# Exit status 0 when the store is there, 1 when it could not be made, 2 for
+# a wrong command line.
+
+STORE=/persistent                               # The board's store.
+INIT=/etc/init.d                                # The boot's scripts.
+NET=/sys/class/net/eth0/address                 # The board's MAC address now.
+
+LABEL='%-11s %s\n'                              # The tools' labelled lines.
+
+# fail MESSAGE [HINT]: MESSAGE and HINT labelled on standard error, exit 1.
+fail() {
+    printf "$LABEL" Error "$1" >&2
+    [ -z "$2" ] || printf "$LABEL" Hint "$2" >&2
+    exit 1
+}
+
+# say LABEL TEXT: one labelled line on standard error.
+say() {
+    printf "$LABEL" "$1" "$2" >&2
+}
+
+# The command line and the caller.
+[ $# -eq 0 ] || { echo "usage: zesdr-make-store" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || fail "not root" "sudo zesdr-make-store"
+
+# A store that is there is kept.
+if mountpoint -q "$STORE"; then
+    say Store "already on the flash and mounted at $STORE: nothing done"
+    exit 0
+fi
+
+# The store formatted and mounted, the board's name kept in it; then SSH's
+# host key once a seed is there.
+"$INIT/S10persistent" format >&2 || fail "the store could not be made" \
+    "the console's persistent: line says why; reboot and run it again"
+[ -s "$STORE/etc/mac-address" ] || cat "$NET" > "$STORE/etc/mac-address"
+"$INIT/S15seed" >&2
+say Store "made on the flash and mounted at $STORE: the board keeps its name, $(hostname)"
+say SSH "give your key now, over the serial console: console.py --port PORT provision --key KEY"
