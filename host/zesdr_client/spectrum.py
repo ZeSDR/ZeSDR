@@ -129,8 +129,9 @@ class Stitcher:
         size = 2**fields["fft_size"]
         key = (band, size, first, len(values))
         if key not in self.layout:
+            # The bin's width first.
             b = first + np.arange(len(values))
-            f = self.los[band] + (b - size // 2) * self.rate / size
+            f = self.los[band] + (b - size // 2) * (self.rate / size)
             # Only what is nearer to this band's LO than to any other's; on
             # a tie, the upper band's: a band's bins reach M/2 below its LO
             # but only M/2 - 1 above, so the bin halfway between two
