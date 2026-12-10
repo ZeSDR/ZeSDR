@@ -110,15 +110,27 @@ func seconds(d time.Duration) int {
 	return int((d + time.Second - 1) / time.Second)
 }
 
+// foreign answers r with the page of a request from another site's page,
+// and returns true, when its Origin is neither the board's own (https://
+// and the request's Host) nor absent, a program's (ARCH-109); the refusal
+// is logged as what.
+func (s *Server) foreign(w http.ResponseWriter, r *http.Request, what string) bool {
+	origin := r.Header.Get(originHeader)
+	if origin == "" || strings.EqualFold(origin, httpsScheme+r.Host) {
+		return false
+	}
+	s.config.Store.LogRefusal(what, fmt.Errorf("%q from %s", origin, r.RemoteAddr))
+	s.page(w, http.StatusForbidden, 0)
+	return true
+}
+
 // serveAPI takes the WebSocket's handshake on /api: refused with 403
 // from another origin than the board's own, https:// and the request's
 // host; logged in by the web password when it carries Basic credentials,
 // which must hold; else handed on for a key's or a token's login.
 func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	// The origin: the board's own, or none, a program's.
-	if origin := r.Header.Get(originHeader); origin != "" && !strings.EqualFold(origin, httpsScheme+r.Host) {
-		s.config.Store.LogRefusal("WebSocket origin", fmt.Errorf("%q from %s", origin, r.RemoteAddr))
-		s.page(w, http.StatusForbidden, 0)
+	if s.foreign(w, r, "WebSocket origin") {
 		return
 	}
 

@@ -40,7 +40,7 @@ import (
 // The caps of the web's open connections, from one address and in all
 // (ARCH-114).
 const (
-	connectionsPerAddress = 8
+	connectionsPerAddress = 16
 	connectionsInAll      = 64
 )
 

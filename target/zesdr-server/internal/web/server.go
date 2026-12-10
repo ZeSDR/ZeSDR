@@ -86,6 +86,9 @@ type Config struct {
 	// HTTPSPort is the port the redirect names: none in the URL when it
 	// is 443.
 	HTTPSPort string
+	// Proxies are the path prefixes passed to programs on the board's
+	// loopback (ARCH-140).
+	Proxies []Proxy
 }
 
 // Server is the web's HTTPS and its redirect.
@@ -95,6 +98,7 @@ type Server struct {
 	https    *http.Server
 	redirect *http.Server
 	caps     *connectionCaps
+	proxies  []*proxy
 }
 
 // New returns the web server of config, its web root opened; an error
@@ -107,6 +111,11 @@ func New(config Config) (*Server, error) {
 	}
 	s := &Server{config: config, root: root,
 		caps: newConnectionCaps(func(err error) { config.Store.LogRefusal("web connection", err) })}
+
+	// The proxied prefixes' programs (ARCH-140).
+	for _, p := range config.Proxies {
+		s.proxies = append(s.proxies, s.newProxy(p))
+	}
 
 	// HTTPS, and port 80's redirect.
 	s.https = newHTTPServer(http.HandlerFunc(s.serveHTTPS))
@@ -167,8 +176,9 @@ func served(err error) error {
 
 // Close stops both servers: their listeners closed, the handlers under
 // way given until ctx ends (the server's stop bounds it, ARCH-117), then
-// every connection closed, but the WebSockets, which are transport's; then
-// the web root.
+// every connection closed, but the WebSockets, which are transport's, and
+// the proxied connections a program took over, which end with it; then the
+// web root.
 func (s *Server) Close(ctx context.Context) {
 	for _, server := range []*http.Server{s.https, s.redirect} {
 		server.Shutdown(ctx)
@@ -178,8 +188,9 @@ func (s *Server) Close(ctx context.Context) {
 }
 
 // serveHTTPS serves a request on HTTPS: /api the WebSocket's handshake;
-// every other path only after the web password's login, a path under
-// /api never a file, the rest the web root's.
+// every other path only after the web password's login: a proxied
+// prefix its program's (ARCH-140), a path under /api never a file, the
+// rest the web root's.
 func (s *Server) serveHTTPS(w http.ResponseWriter, r *http.Request) {
 	// Nothing a browser guesses a type for.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -190,6 +201,12 @@ func (s *Server) serveHTTPS(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == apiPath {
 		rc.SetWriteDeadline(time.Time{})
 		s.serveAPI(w, r)
+		return
+	}
+
+	// A proxied prefix, its program's response bound by the program.
+	if p := s.proxyOf(r.URL.Path); p != nil {
+		s.serveProxy(w, r, p, rc)
 		return
 	}
 	rc.SetWriteDeadline(time.Now().Add(writeTimeout))

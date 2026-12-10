@@ -37,6 +37,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -49,7 +50,16 @@ const (
 	OptionDeviceShort = "d"
 	OptionNTP         = "ntp"
 	OptionWWW         = "www"
+	OptionProxy       = "proxy"
 )
+
+// proxyReserved is the web's WebSocket API (ARCH-100): no proxied prefix
+// is it or lies below it.
+const proxyReserved = "/api"
+
+// proxyCharacters are a prefix's characters: none that a URL's path
+// escapes, as a prefix is matched with the path unescaped.
+const proxyCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/"
 
 // The web root (ARCH-100): the directory in the container's root, or one
 // named by --www or WWWVariable in its place. The login's default pages
@@ -231,6 +241,17 @@ type Server struct {
 	NTP []string
 	// WWW is the web root's directory (ARCH-100).
 	WWW string
+	// Proxies are the path prefixes passed to programs on the board's
+	// loopback, in the options' order (ARCH-140).
+	Proxies []Proxy
+}
+
+// Proxy is a path prefix of port 443 passed to a program on the board's
+// loopback (ARCH-140): Prefix, a clean path such as /notebooks, and
+// Target, the program's HOST:PORT, its host a loopback address.
+type Proxy struct {
+	Prefix string
+	Target string
 }
 
 // ServerFlags is the server's options on its command line.
@@ -238,10 +259,12 @@ type ServerFlags struct {
 	listen listFlag
 	ntp    string
 	www    string
+	proxy  listFlag
 }
 
 // NewServerFlags declares the server's options, --listen ADDRESS
-// (repeatable), --ntp SERVER[,SERVER...] and --www DIRECTORY, on fs.
+// (repeatable), --ntp SERVER[,SERVER...], --www DIRECTORY and --proxy
+// PREFIX=HOST:PORT (repeatable), on fs.
 func NewServerFlags(fs *flag.FlagSet) *ServerFlags {
 	f := &ServerFlags{}
 	fs.Var(&f.listen, OptionListen, fmt.Sprintf(
@@ -251,6 +274,8 @@ func NewServerFlags(fs *flag.FlagSet) *ServerFlags {
 		"ask the time servers SERVER[,SERVER...], each HOST or HOST:PORT (default %s, else %s)", NtpVariable, DefaultNtpServer))
 	fs.StringVar(&f.www, OptionWWW, "", fmt.Sprintf(
 		"serve the web root from DIRECTORY (default %s, or %s)", DefaultWWW, WWWVariable))
+	fs.Var(&f.proxy, OptionProxy,
+		"pass PREFIX of port 443, after the web password, to a program at HOST:PORT on the board's loopback, as PREFIX=HOST:PORT; repeatable (default none)")
 	return f
 }
 
@@ -258,8 +283,9 @@ func NewServerFlags(fs *flag.FlagSet) *ServerFlags {
 // sources that is set (ARCH-101): the options; else ZESDR_ADDRESS in place of
 // the default of its kind, the other kind's default kept; else the defaults.
 // The time servers: the option, else ZESDR_NTP, else pool.ntp.org; the web
-// root: the option, else ZESDR_WWW, else its default. A value that does
-// not parse is refused, naming its option or variable.
+// root: the option, else ZESDR_WWW, else its default; the proxied
+// prefixes: the options alone. A value that does not parse is refused,
+// naming its option or variable.
 func (f *ServerFlags) Resolve(env Environment) (Server, error) {
 	var s Server
 
@@ -315,7 +341,58 @@ func (f *ServerFlags) Resolve(env Environment) (Server, error) {
 	default:
 		s.WWW = DefaultWWW
 	}
-	return s, err
+	if err != nil {
+		return s, err
+	}
+
+	// The proxied prefixes, each once (ARCH-140).
+	for _, value := range f.proxy {
+		p, err := parseProxy(value)
+		if err != nil {
+			return s, err
+		}
+		for _, q := range s.Proxies {
+			if q.Prefix == p.Prefix || strings.HasPrefix(q.Prefix, p.Prefix+"/") || strings.HasPrefix(p.Prefix, q.Prefix+"/") {
+				return s, fmt.Errorf("--%s: %s is given twice, or lies below or above %s", OptionProxy, p.Prefix, q.Prefix)
+			}
+		}
+		s.Proxies = append(s.Proxies, p)
+	}
+	return s, nil
+}
+
+// parseProxy returns the proxy of value, PREFIX=HOST:PORT: the prefix a
+// clean path of its own, neither / nor the API's or below it; the host a
+// loopback address, the port 1 to 65535 (ARCH-140). Refused otherwise,
+// naming --proxy and the form it takes.
+func parseProxy(value string) (Proxy, error) {
+	// The prefix.
+	prefix, target, found := strings.Cut(value, "=")
+	if !found {
+		return Proxy{}, fmt.Errorf("--%s: %q is not PREFIX=HOST:PORT", OptionProxy, value)
+	}
+	if !strings.HasPrefix(prefix, "/") || prefix == "/" || path.Clean(prefix) != prefix ||
+		strings.Trim(prefix, proxyCharacters) != "" ||
+		prefix == proxyReserved || strings.HasPrefix(prefix, proxyReserved+"/") {
+		return Proxy{}, fmt.Errorf("--%s: %q is no prefix of its own, a clean path such as /notebooks, "+
+			"neither / nor %s or below it", OptionProxy, prefix, proxyReserved)
+	}
+
+	// The target, on the loopback alone.
+	host, port, err := net.SplitHostPort(target)
+	if err == nil {
+		var address netip.Addr
+		var n int
+		address, err = netip.ParseAddr(host)
+		if err == nil {
+			n, err = strconv.Atoi(port)
+		}
+		if err == nil && address.IsLoopback() && n >= 1 && n <= 65535 {
+			return Proxy{Prefix: prefix, Target: net.JoinHostPort(address.String(), strconv.Itoa(n))}, nil
+		}
+	}
+	return Proxy{}, fmt.Errorf("--%s: %q is no HOST:PORT on the board's loopback, such as 127.0.0.1:2718",
+		OptionProxy, target)
 }
 
 // absolute returns path, refused unless it is absolute, naming the option

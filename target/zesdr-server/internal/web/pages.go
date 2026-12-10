@@ -24,8 +24,8 @@
 // default for each in the container's root, replaced by a file of the
 // same name in pages/ in the server's directory on the card, looked for at
 // each reply, so that a page put there shows at once. A page is named
-// after its status (401.html, 403.html, 404.html, 500.html) but for the
-// board without its web password, not-provisioned.html; where neither
+// after its status (401.html, 403.html, 404.html, 500.html, 502.html) but
+// for the board without its web password, not-provisioned.html; where neither
 // file is there, the reply is its status with one line of plain text. A
 // page may hold one field, {{retry}}, the seconds to wait before the next
 // try (empty when there are none), replaced by a fixed replacement: no

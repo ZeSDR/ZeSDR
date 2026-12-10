@@ -189,8 +189,13 @@ func serve(flags *config.ServerFlags, parsed error) error {
 	registerSession(registry, store, clk)
 	ctl = control.New(radio, registry, clk)
 	srv := transport.New(ctl, store, digest, version, host)
+	// The proxied prefixes, as web takes them (ARCH-140).
+	proxies := make([]web.Proxy, len(addresses.Proxies))
+	for i, p := range addresses.Proxies {
+		proxies[i] = web.Proxy{Prefix: p.Prefix, Target: p.Target}
+	}
 	w, err := newWeb(webListeners, web.Config{Store: store, API: srv, Certificate: pair, WWW: addresses.WWW,
-		Pages: config.DefaultPages, Overrides: paths.Pages, Board: host})
+		Pages: config.DefaultPages, Overrides: paths.Pages, Board: host, Proxies: proxies})
 	if err != nil {
 		ctl.Stop()
 		return err
