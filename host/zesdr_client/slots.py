@@ -29,7 +29,11 @@
 # sees it); the socket connected to the board's IPv4 address and the
 # slot's port, so that it takes the slot's datagrams and no other (a
 # stream takes packets only from the one remote it was given); and the
-# take-down of what each set up, the last first, its socket closed.
+# take-down of what each set up, the last first, its socket closed. On
+# the board, over its Unix socket, which refuses to_client, the slot is
+# bound to Linux instead (slot_linux, ARCH-118): the socket bound to
+# Linux's side of the board's own link at the slot's port, connected to
+# the slot's side, SLOTS_ON_BOARD.
 # Plain Python.
 
 import ipaddress
@@ -37,24 +41,39 @@ import socket
 
 from .zesdr_constants import ZESDR_SOCKET_BUFFER_SIZE
 
+SLOTS_ON_BOARD = "192.0.2.2"           # A slot's address on the board's own link, as slot_linux binds it.
+
 
 def client_socket():
-    """A UDP socket bound to a port of this computer that the system
-    chooses, both its buffers asked for ZESDR_SOCKET_BUFFER_SIZE (the
-    kernel caps them at its limits, which netcheck tells)."""
+    """A UDP socket, both its buffers asked for ZESDR_SOCKET_BUFFER_SIZE
+    (the kernel caps them at its limits, which netcheck tells); to_client
+    binds it."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
         sock.setsockopt(socket.SOL_SOCKET, option, ZESDR_SOCKET_BUFFER_SIZE)
-    sock.bind(("", 0))
     return sock
 
 
 def to_client(radio, sock, slot, board_port, undo):
-    """The board's slot `slot`, from its port `board_port`, sent to `sock`
-    (to_client), and `sock` connected to the board's address and the
-    slot's port. Its switching off, slot_off, is appended to `undo` as
-    (name, fields) once the slot is bound. Returns the Slot reply;
-    ConnectionError when no IPv4 address of the board is known."""
+    """The board's slot `slot`, from its port `board_port`, sent to `sock`,
+    bound here, and `sock` connected to the slot. Over the network: `sock`
+    on a port the system chooses, the slot sent to it (to_client), `sock`
+    connected to the board's address. On the board, over its Unix socket
+    (the board's peer None): the slot bound to Linux (slot_linux), `sock`
+    bound to Linux's side at the slot's port and connected to
+    SLOTS_ON_BOARD (ARCH-118). Its switching off, slot_off, is appended to
+    `undo` as (name, fields) once the slot is bound. Returns the Slot
+    reply; ConnectionError when no IPv4 address of the board is known."""
+    # On the board: its own link, the same port on both sides.
+    if radio.board.peer is None:
+        reply = radio.request("slot_linux", slot=slot, port=board_port)
+        undo.append(("slot_off", {"slot": slot}))
+        sock.bind((reply.remote, reply.remote_port))
+        sock.connect((SLOTS_ON_BOARD, reply.port))
+        return reply
+
+    # Over the network: to this computer as the server sees it.
+    sock.bind(("", 0))
     reply = radio.request("slot_ethernet", slot=slot, port=board_port, remote_port=sock.getsockname()[1],
                           to_client=True)
     undo.append(("slot_off", {"slot": slot}))
