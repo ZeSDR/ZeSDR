@@ -1041,7 +1041,9 @@ def draw_left(d, chart, font, seconds, decimals):
     for t, y in seconds:
         d.line([(left - 6, y + 10), (left - 1, y + 10)], fill=WATERFALL_MUTED)
         d.text((left - 10, y + 10), f"{t:.{decimals}f} s", font=font["small"], fill=WATERFALL_MUTED, anchor="rm")
-    d.text((24, chart.height / 2 + 10), "time (s)", font=font["text"], fill=WATERFALL_MUTED, anchor="mm")
+    # Its start at the picture's edge, so that the whole name fits: about
+    # 60 pixels wide, it would begin outside the picture if centred at 24.
+    d.text((6, chart.height / 2 + 10), "time (s)", font=font["text"], fill=WATERFALL_MUTED, anchor="lm")
 
 
 # What a picture is drawn from, whichever kind of take: `data`, the rows'
