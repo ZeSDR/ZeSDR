@@ -311,11 +311,7 @@ void Recorder::split()
         }
         done_.push(block);
     }
-    // The take's end: a spectrum in assembly counted, every file finished.
-    if (spectra_) {
-        spectra_->finish();
-        lost_units_ = spectra_->incomplete();
-    }
+    // The take's end: every file finished.
     for (auto &w : writers_)
         w->finish();
     if (spectrum_writer_)

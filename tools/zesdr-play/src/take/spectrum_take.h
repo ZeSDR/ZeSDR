@@ -29,12 +29,13 @@
  * the format `spectrum` defines it (its byte is bits 15 to 8 of the
  * value). A record
  * is handed on once every block is there; a spectrum still missing one
- * when the next begins, or when the take ends (finish()), is counted
- * incomplete and not written. The header's sequence is followed: a gap
- * counts its datagrams lost, the wrap at 2^32 none. A datagram that no
- * spectrum has, or of another type, is passed over and counted; a sound one
- * with other settings, or a sequence behind the one expected, ends the
- * take, what came before kept.
+ * when the next begins is counted incomplete and not written. The one that
+ * the take's end cuts off is not written either, and not counted: the take
+ * was over before it was whole, which is no loss. The header's sequence is
+ * followed: a gap counts its datagrams lost, in the spectrum cut off too,
+ * the wrap at 2^32 none. A datagram that no spectrum has, or of another
+ * type, is passed over and counted; a sound one with other settings, or a
+ * sequence behind the one expected, ends the take, what came before kept.
  */
 
 #ifndef __ZESDR_PLAY_TAKE_SPECTRUM_TAKE_H__
@@ -62,15 +63,12 @@ class SpectrumTake {
     typedef std::function<void(std::vector<uint8_t> record)> Emit;
     void split(const Block &block, size_t from, const Emit &emit);
 
-    // The take's end: a spectrum still in assembly counted incomplete.
-    void finish();
-
     const SpectrumHeader &settings() const { return first_; }   // fft_size, width, scale, shift, the span
     size_t bins() const { return static_cast<size_t>(first_.block_count) * first_.block_size; }
     size_t record_bytes() const;
     uint64_t packets() const { return packets_; }          // taken
     uint64_t lost() const { return lost_; }                // datagrams missing from sequence
-    uint64_t incomplete() const { return incomplete_; }    // spectra not written, a block missing
+    uint64_t incomplete() const { return incomplete_; }    // spectra a block of which was missing
     uint64_t ignored() const { return ignored_; }          // of another type, or no spectrum's
     bool ended() const { return !ended_.empty(); }
     const std::string &reason() const { return ended_; }

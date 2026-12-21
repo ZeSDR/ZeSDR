@@ -138,11 +138,4 @@ void SpectrumTake::split(const Block &block, size_t from, const Emit &emit)
     }
 }
 
-void SpectrumTake::finish()
-{
-    if (assembling_)
-        ++incomplete_;
-    assembling_ = false;
-}
-
 }  // namespace record
