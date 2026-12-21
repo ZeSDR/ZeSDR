@@ -40,7 +40,7 @@ const int kNarrowShift = SPECTRUM_BIN16_VALUE_BITS - SPECTRUM_BIN8_VALUE_BITS;
 
 SpectrumTake::SpectrumTake(const SpectrumHeader &first)
     : first_(first), next_sequence_(first.sequence), packets_(0), lost_(0), incomplete_(0), ignored_(0),
-      assembling_(false), counter_(0), band_(0), blocks_there_(0)
+      assembling_(false), counter_(0), band_(0), blocks_there_(0), blocks_due_(0)
 {
 }
 
@@ -54,12 +54,14 @@ bool SpectrumTake::same_settings(const SpectrumHeader &h) const
            h.block_size == first_.block_size;
 }
 
-// The next spectrum in assembly, `h`'s: the one before, still missing a
-// block, counted incomplete; the new one's head written (its reserved
-// bytes 0), its bins zero.
+// The next spectrum in assembly, `h`'s: the one before, missing a block
+// that was due, counted incomplete; the new one's head written (its
+// reserved bytes 0), its bins zero. A spectrum's blocks come in order: in
+// the take's first, those before its first datagram's are not due. They
+// were sent before the take; one lost at its very start looks the same.
 void SpectrumTake::begin(const SpectrumHeader &h)
 {
-    if (assembling_)
+    if (assembling_ && blocks_there_ < blocks_due_)
         ++incomplete_;
     assembling_ = true;
     counter_ = h.sample_counter;
@@ -74,6 +76,7 @@ void SpectrumTake::begin(const SpectrumHeader &h)
     spectra_set_shift(head, h.shift);
     have_.assign(first_.block_count, false);
     blocks_there_ = 0;
+    blocks_due_ = first_.block_count - (packets_ == 1 ? h.block_index : 0);
 }
 
 // Block `h.block_index`'s bins at `bins` into the record, at its place
@@ -111,19 +114,22 @@ void SpectrumTake::split(const Block &block, size_t from, const Emit &emit)
             continue;
         }
 
-        // The take's settings, then the engine's count of its datagrams:
-        // a gap is datagrams lost, the wrap at 2^32 none (unsigned
-        // arithmetic), one behind the expected the engine's restart.
+        // The engine's count of its datagrams, whatever their settings: a
+        // gap is datagrams lost, the wrap at 2^32 none (unsigned
+        // arithmetic), one behind the expected the engine's restart, no
+        // gap. Then the take's settings.
+        const uint32_t gap = h.sequence - next_sequence_;
+        const bool behind = gap >= kSequenceBehind;
+        if (!behind)
+            lost_ += gap;
         if (!same_settings(h)) {
             ended_ = "the spectra's settings changed";
             break;
         }
-        const uint32_t gap = h.sequence - next_sequence_;
-        if (gap >= kSequenceBehind) {
+        if (behind) {
             ended_ = "the sequence went back";
             break;
         }
-        lost_ += gap;
         next_sequence_ = h.sequence + 1;
         ++packets_;
 

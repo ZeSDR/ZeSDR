@@ -31,10 +31,12 @@
  * is handed on once every block is there; a spectrum still missing one
  * when the next begins is counted incomplete and not written. The one that
  * the take's end cuts off is not written either, and not counted: the take
- * was over before it was whole, which is no loss. The header's sequence is
- * followed: a gap counts its datagrams lost, in the spectrum cut off too,
- * the wrap at 2^32 none. A datagram that no spectrum has, or of another
- * type, is passed over and counted; a sound one with other settings, or a
+ * was over before it was whole, which is no loss. Nor is a first one that
+ * the take joined in the middle, unless a block sent after the take's first
+ * datagram is missing. The header's sequence is followed: a gap counts its
+ * datagrams lost, in the spectrum cut off too, the wrap at 2^32 none. A
+ * datagram that no spectrum has, or of another type, is passed over and
+ * counted; a sound one with other settings, the gap before it counted, or a
  * sequence behind the one expected, ends the take, what came before kept.
  */
 
@@ -90,6 +92,7 @@ class SpectrumTake {
     std::vector<uint8_t> record_;
     std::vector<bool> have_;
     size_t blocks_there_;
+    size_t blocks_due_;    // those the take could receive: fewer in a first one joined in the middle
 };
 
 }  // namespace record
